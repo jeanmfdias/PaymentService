@@ -19,6 +19,8 @@ import (
 	"desafio/api/internal/config"
 	"desafio/api/internal/httpapi"
 	"desafio/api/internal/infra"
+	"desafio/api/internal/payment"
+	"desafio/api/internal/repository"
 )
 
 const (
@@ -41,12 +43,23 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if err := bootstrap(ctx, cfg); err != nil {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return fmt.Errorf("configurar aws: %w", err)
+	}
+	db := dynamodb.NewFromConfig(awsCfg)
+	if err := bootstrap(ctx, cfg, db, sqs.NewFromConfig(awsCfg)); err != nil {
 		return fmt.Errorf("bootstrap: %w", err)
 	}
 	log.Info("infraestrutura pronta", "table", cfg.TableName, "queue", cfg.PaymentsQueue, "dlq", cfg.PaymentsDLQ)
 
-	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: httpapi.NewRouter(), ReadHeaderTimeout: 5 * time.Second}
+	payments := payment.NewService(repository.NewPayments(db, cfg.TableName))
+	srv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           httpapi.NewRouter(log, payments),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+	}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
 	log.Info("servidor no ar", "addr", cfg.HTTPAddr)
@@ -69,16 +82,12 @@ func run(ctx context.Context, log *slog.Logger) error {
 	return nil
 }
 
-func bootstrap(ctx context.Context, cfg config.Config) error {
+func bootstrap(ctx context.Context, cfg config.Config, db *dynamodb.Client, queues *sqs.Client) error {
 	ctx, cancel := context.WithTimeout(ctx, bootstrapTimeout)
 	defer cancel()
-	awsCfg, err := awsconfig.LoadDefaultConfig(ctx)
-	if err != nil {
-		return fmt.Errorf("configurar aws: %w", err)
-	}
-	if err := infra.EnsureTable(ctx, dynamodb.NewFromConfig(awsCfg), cfg.TableName); err != nil {
+	if err := infra.EnsureTable(ctx, db, cfg.TableName); err != nil {
 		return err
 	}
-	_, err = infra.EnsureQueues(ctx, sqs.NewFromConfig(awsCfg), cfg.PaymentsQueue, cfg.PaymentsDLQ)
+	_, err := infra.EnsureQueues(ctx, queues, cfg.PaymentsQueue, cfg.PaymentsDLQ)
 	return err
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"strings"
 	"time"
 
 	"desafio/api/internal/idempotency"
@@ -11,6 +12,7 @@ import (
 
 const (
 	idempotencyScope = "payment"
+	idPrefix         = "pay_"
 
 	// Maior valor que o formato do Boreal aceita: 12 dígitos e 2 decimais.
 	maxAmount      = 99_999_999_999_999
@@ -74,7 +76,7 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (Payme
 	}
 	now := s.now().UTC().Truncate(time.Millisecond)
 	p := Payment{
-		ID:           "pay_" + rand.Text(),
+		ID:           idPrefix + rand.Text(),
 		Status:       StatusProcessing,
 		Amount:       in.Amount,
 		Currency:     in.Currency,
@@ -101,5 +103,9 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (Payme
 }
 
 func (s *Service) Get(ctx context.Context, id string) (Payment, error) {
+	// Um id que nunca geramos nem chega ao banco, que recusa chaves longas.
+	if !strings.HasPrefix(id, idPrefix) || len(id) > maxFieldLength {
+		return Payment{}, ErrNotFound
+	}
 	return s.repo.Get(ctx, id)
 }
