@@ -1,0 +1,24 @@
+services:
+  # DynamoDB e SQS locais. Crie a tabela e as filas do jeito que o seu desenho pedir.
+  localstack:
+    image: localstack/localstack:4.7
+    ports: ["4566:4566"]
+    environment:
+      SERVICES: dynamodb,sqs
+      AWS_DEFAULT_REGION: us-east-1
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal dynamodb list-tables && awslocal sqs list-queues"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  simulador:
+    build:
+      context: .
+      dockerfile: simulador/Dockerfile
+    ports: ["9090:9090"]
+    environment:
+      # Aponte para o seu serviço. Rodando fora do compose, host.docker.internal já funciona.
+      ATLAS_WEBHOOK_URL: ${ATLAS_WEBHOOK_URL:-http://host.docker.internal:8080/webhooks/atlas}
+      BOREAL_WEBHOOK_URL: ${BOREAL_WEBHOOK_URL:-http://host.docker.internal:8080/webhooks/boreal}
+    extra_hosts: ["host.docker.internal:host-gateway"]
