@@ -3,32 +3,18 @@ package infra
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	dbtypes "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
-)
 
-func localstack(t *testing.T) (context.Context, aws.Config) {
-	t.Helper()
-	if os.Getenv("AWS_ENDPOINT_URL") == "" {
-		t.Skip("precisa do LocalStack: docker compose run --rm testes")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ctx, cfg
-}
+	"desafio/api/internal/localstacktest"
+)
 
 // concurrently simula várias réplicas subindo juntas.
 func concurrently(t *testing.T, fn func() error) {
@@ -50,12 +36,9 @@ func concurrently(t *testing.T, fn func() error) {
 }
 
 func TestEnsureTable(t *testing.T) {
-	ctx, cfg := localstack(t)
+	ctx, cfg := localstacktest.Config(t)
 	db := dynamodb.NewFromConfig(cfg)
-	name := fmt.Sprintf("teste-%d", time.Now().UnixNano())
-	t.Cleanup(func() {
-		_, _ = db.DeleteTable(context.Background(), &dynamodb.DeleteTableInput{TableName: aws.String(name)})
-	})
+	name := localstacktest.TableName(t, db)
 
 	concurrently(t, func() error { return EnsureTable(ctx, db, name) })
 
@@ -83,7 +66,7 @@ func TestEnsureTable(t *testing.T) {
 }
 
 func TestEnsureQueues(t *testing.T) {
-	ctx, cfg := localstack(t)
+	ctx, cfg := localstacktest.Config(t)
 	client := sqs.NewFromConfig(cfg)
 	prefix := fmt.Sprintf("teste-%d", time.Now().UnixNano())
 	queue, dlq := prefix+".fifo", prefix+"-dlq.fifo"

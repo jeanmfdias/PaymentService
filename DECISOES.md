@@ -1,24 +1,50 @@
-# Regras
+## AI
 
-- Siga as definições da Parte 1 do [README.md](README.md)
-- Utilize sempre via docker
-- Crie o projeto dentro de `./api`
-- Para toda implementação de feature nova, deverá nascer com seu respectivo teste unitário/feature
-- Para todo o bug deve ser adicionado um teste com o cenário identificado resultando em falha e após a correção o teste deverá passar automaticamente
+Uso de AI com Claude para planejamento, desenvolvimento e principalemente suite de teste e testes de QA
 
-## Arquitetura
+## Modelo de dados no DynamoDB
 
-- Mantenha sempre as struct separadas por dominio
-- Toda a regra de negócio deverá estar em um arquivo separado do entrypoint com as rotas
-- A criação do worker deve respeitar o mesmo principio, regras de negócio separado do core de processamento
-- Queue do SQS deve obrigatóriamente estar configurado como FIFO
+Uma única tabela, `payments`, com chave `PK` + `SK` e cobrança por requisição. O serviço cria a tabela ao subir.
 
-## Stack
+### Itens
 
-- Golang 1.24
-- DynamoDB utilizando o localstack Docker
-- SQS utilizando via localstack Docker
+| Item | `PK` | `SK` | Atributos |
+| --- | --- | --- | --- |
+| Pagamento | `PAY#<id>` | `META` | `ID`, `Status`, `Amount`, `Currency`, `CardToken`, `CustomerRef`, `RefundedAmount`, `CreatedAt`, `DuePK`, `DueSK` |
+| Tentativa | `PAY#<id>` | `ATT#<n>`, com 4 dígitos | `ID`, `Gateway`, `Status`, `DeclineCode`, `ProviderReference` |
+| Idempotência | `IDEM#<escopo>#<chave>` | `META` | `Scope`, `Key`, `RequestHash`, `ResourceID`, `CreatedAt` |
 
-## Agents
+- Valores são inteiros em centavos. Datas são texto em UTC com largura fixa, para que a ordem alfabética seja a ordem do tempo.
+- As tentativas ficam na partição do pagamento, para que uma só consulta traga tudo. Hoje o código só as lê; a gravação virá com o worker.
+- O escopo (`payment`) permite usar a mesma chave em operações diferentes, como um pagamento e um estorno.
+- `RequestHash` é o SHA-256 dos campos já decodificados: espaços e ordem do JSON não mudam o pedido.
+- As chaves de idempotência não expiram. A tabela cresce, mas uma repetição tardia nunca vira nova cobrança.
 
-- Carregar especificações do arquivo `AGENTS.md`
+### Índice `due-index`
+
+| Chave | Valor |
+| --- | --- |
+| `DuePK` | `DUE#<0 a 7>`, calculado do id do pagamento |
+| `DueSK` | momento em que o pagamento passa a ser considerado parado: 30 segundos após a criação |
+
+Índice sem `Scan`, os pagamentos gravados que não chegaram à fila. Ele é esparso: só contém itens com `DuePK` e `DueSK`. As 8 partições evitam concentrar todas as criações em uma só, e em troca a busca precisa de 8 consultas. Ele projeta apenas as chaves. O processo que o consulta e republica na fila ainda não existe.
+
+### Consultas
+
+| Necessidade | Operação | Consistência |
+| --- | --- | --- |
+| Pagamento com as tentativas | `Query` em `PK = PAY#<id>` | Forte |
+| Dono de uma `Idempotency-Key` | `GetItem` em `IDEM#<escopo>#<chave>` | Forte |
+| Pagamentos parados (a implementar) | `Query` no `due-index`, por partição, com `DueSK <= agora` | Eventual |
+
+### Escrita condicional e transação
+
+A criação usa `TransactWriteItems` para gravar a chave de idempotência e o pagamento, os dois com `attribute_not_exists(PK)`.
+
+- **Por que transação:** uma chave sem pagamento prenderia o cliente, e um pagamento sem chave permitiria criar outro.
+- **Por que condição:** entre chamadas simultâneas com a mesma chave, só uma grava. As outras leem o registro vencedor: com o mesmo hash, recebem o mesmo pagamento; com outro, o erro de chave reutilizada.
+- **Conflito entre transações:** é repetido até 10 vezes, com espera crescente.
+
+### Onde a leitura pode estar desatualizada
+
+Só no `due-index`, porque índices globais não aceitam leitura forte. Um pagamento pode aparecer com atraso ou continuar listado depois de resolvido. Por isso o índice só aponta candidatos, e o estado real deve ser lido na tabela antes de qualquer ação.
