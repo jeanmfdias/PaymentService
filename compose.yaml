@@ -18,7 +18,34 @@ services:
       dockerfile: simulador/Dockerfile
     ports: ["9090:9090"]
     environment:
-      # Aponte para o seu serviço. Rodando fora do compose, host.docker.internal já funciona.
-      ATLAS_WEBHOOK_URL: ${ATLAS_WEBHOOK_URL:-http://host.docker.internal:8080/webhooks/atlas}
-      BOREAL_WEBHOOK_URL: ${BOREAL_WEBHOOK_URL:-http://host.docker.internal:8080/webhooks/boreal}
+      # O serviço roda no compose, então o simulador o chama pelo nome.
+      ATLAS_WEBHOOK_URL: ${ATLAS_WEBHOOK_URL:-http://api:8080/webhooks/atlas}
+      BOREAL_WEBHOOK_URL: ${BOREAL_WEBHOOK_URL:-http://api:8080/webhooks/boreal}
     extra_hosts: ["host.docker.internal:host-gateway"]
+
+  api:
+    build: ./api
+    ports: ["8080:8080"]
+    environment: &api-env
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+    depends_on:
+      localstack: { condition: service_healthy }
+      simulador: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Só roda quando chamado: docker compose run --rm --build testes
+  testes:
+    profiles: ["testes"]
+    build:
+      context: ./api
+      target: testes
+    environment: *api-env
+    depends_on:
+      localstack: { condition: service_healthy }
