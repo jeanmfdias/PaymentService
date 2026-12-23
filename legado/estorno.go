@@ -126,7 +126,7 @@ func (w *Worker) handle(ctx context.Context, m Message) error {
 func settledAttempt(attempts []Attempt) *Attempt {
 	var last *Attempt
 	for i := range attempts {
-		if attempts[i].Status != "CAPTURED" {
+		if attempts[i].Status != "CAPTURED" || attempts[i].Kind != "SALE" {
 			continue
 		}
 		if last == nil || attempts[i].Ordinal > last.Ordinal {
@@ -153,10 +153,14 @@ func (w *Worker) refund(reference string, amount int64) (string, error) {
 		raw, _ := io.ReadAll(res.Body)
 		res.Body.Close()
 		out, _ := url.ParseQuery(string(raw))
-		if out.Get("response") == "2" {
+		if out.Get("response") == "1" {
+			return out.Get("transactionid"), nil
+		} else if out.Get("response") == "2" {
 			return "", errors.New("estorno recusado: " + out.Get("responsetext"))
+		} else if out.Get("response") == "3" {
+			return "", errors.New("erro: " + out.Get("responsetext"))
 		}
-		return out.Get("transactionid"), nil
+		return "", errors.New("estorno não confirmado: " + out.Get("responsetext"))
 	}
 	return "", errors.New("gateway indisponivel")
 }
