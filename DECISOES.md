@@ -1,33 +1,4 @@
-## AI
-
-Uso de AI com Claude para planejamento, desenvolvimento e principalmente suite de teste e testes de QA. A cada etapa finalizada o agente de QA entrou em ação validando os resultados
-
-## Fluxo da Aplicação
-
-1. Pagamento é criado e salvo no DynamoDB
-2. Após é publicado no SQS
-3. Para cobrir essa transação, adicionei um *sweeper* que monitora se os pagamentos criados no DynamoDB foram enviados para o SQS, ele atua como garantia, caso o POST do pagamento salvar no DynamoDB e não publicar no SQS
-4. Worker Consumer pega a mensagem no SQS e processa no Gateway
-
-## Cascata de gateways
-
-A ordem de execução dos Gateway é definido a partir da variável de ambiente `GATEWAY_ORDER` e no `registry.go` é montado a lista de execução
-
-## Webhooks e estorno
-
-- O webhook de aprovação captura o pagamento na hora e tira a posse do worker. Cada estorno do gateway conta uma vez no saldo, pelo id dele, venha pela resposta, pelo webhook ou do painel.
-- O pedido de estorno reserva o saldo com escrita condicional no DynamoDB, e por isso a soma nunca passa do capturado.
-- No Boreal, um estorno sem resposta nunca é reenviado, porque ele não tem idempotência nem consulta de estornos. Abri mão da resolução automática: se o webhook também se perder, o estorno fica em `PROCESSING` e um log de erro pede conferência no painel.
-
-## Assinatura
-
-- A assinatura abre um pagamento comum a cada vencimento e reaproveita fila, cascata e webhooks. Abri mão da resposta imediata: o resultado chega depois, pela fila.
-- O ciclo é protegido por versão na assinatura e por id fixo do pagamento, sem posse. Dois workers não abrem a mesma cobrança.
-- Gateways fora do ar seguem o mesmo calendário de 24, 48 e 72 horas, porque o README não cobre esse caso.
-- Ciclos e tentativas atrasados são todos cobrados na volta, um de cada vez.
-- `PAST_DUE` é final: só uma aprovação atrasada do próprio ciclo volta para `ACTIVE`.
-
-## Modelo de dados no DynamoDB
+## 1. Modelo de dados no DynamoDB:
 
 ### Items
 
@@ -41,10 +12,75 @@ A ordem de execução dos Gateway é definido a partir da variável de ambiente 
 | Cobrança de assinatura | `SUB#<id>` | `CHG#<ciclo>#<tentativa>` | `Cycle`, `Try`, `PaymentID`, `DueAt`, `OpenedAt` |
 | Idempotência | `IDEM#<escopo>#<chave>` | `META` | `Scope`, `Key`, `RequestHash`, `ResourceID`, `CreatedAt` |
 
+### Índice `due-index`
+
+| Chave | Valor |
+| --- | --- |
+| `DuePK` | `DUE#<0 a 7>`, calculado do id do pagamento, do estorno ou da assinatura |
+| `DueSK` | quando ele deve voltar para a fila: 30 segundos após a criação, no fim da posse de um worker ou na próxima consulta de um resultado desconhecido. Na assinatura, o próximo vencimento ou a conferência de uma cobrança aberta |
+
+### Consultas
+
+| Necessidade | Usada por | Operação | Consistência |
+| --- | --- | --- | --- |
+| Pagamento com as tentativas | `GET /v1/payments/{id}`, repetição do `POST` e webhooks | `Query` em `PK = PAY#<id>`, `SK <= META` | Forte |
+| Estorno | `GET /v1/refunds/{id}` e worker | `GetItem` em `PAY#<id>`, `REF#<id>` | Forte |
+| Estornos pendentes de um pagamento | Webhook de estorno e resposta perdida | `Query` em `PK = PAY#<id>`, prefixo `REF#` | Forte |
+| Avisos sem dono | Resposta perdida no Boreal | `Query` em `PK = PAY#<id>`, prefixo `PROV#` | Forte |
+| Dono de uma `Idempotency-Key` | Os `POST`, quando a chave já existe | `GetItem` em `IDEM#<escopo>#<chave>` | Forte |
+| Assinatura com as cobranças | `GET /v1/subscriptions/{id}`, repetição do `POST` e worker | `Query` em `PK = SUB#<id>` | Forte |
+| Assinaturas vencidas até uma data | `run-renewals` | `Query` no `due-index`, por partição, todas as páginas | Eventual |
+| Trabalho parado ou vencido | Republicação na fila | `Query` no `due-index`, por partição, com `DueSK <= agora` | Eventual |
+
+### Escrita condicional e Transação
+
+| Situação | Condição |
+| --- | --- |
+| Criar pagamento, estorno ou assinatura	| A chave de idempotência ainda não existe	|
+| Worker assumir um pagamento ou estorno	| Está pendente e sem dono, ou a posse venceu	|
+| Gravar a tentativa antes de cobrar, e o resultado depois	| A posse ainda é deste worker	| 
+| Pedir estorno	| Reservado + pedido ≤ valor capturado | 
+| Contar um estorno do gateway	| O id dele ainda não foi contado	| 
+| Webhook de aprovação | O pagamento ainda não está capturado | 
+| Avançar a assinatura	| A Version é a mesma que foi lida	|
+| Varredura republicar | O vencimento ainda é o que foi lido | 
+
 ### Onde a leitura pode estar desatualizada
 
 Só no `due-index`, porque índices globais não aceitam leitura forte. Um pagamento pode aparecer com atraso ou continuar listado depois de resolvido. Por isso o índice só aponta candidatos, e a escrita condicional na tabela confirma cada um antes de republicar.
 
-## Logs
+Mais detalhes sobre o DynamoDB em [README.md da API](api/README.md)
 
-Todo o log da aplicação em produção poderia ser enviado para algum serviço, p.e. Grafana, ou registrado em algum banco de dados, para esse projeto deixei em arquivo salvando na pasta `./tmp`
+## 2. As três decisões:
+
+| Decisão | Do que abrimos mão |
+| --- | --- |
+| Dúvida nunca vira nova cobrança: primeiro consulta o mesmo gateway | Velocidade pois no Boreal reenviar espera 2 minutos, e um estorno pode depender de uma pessoa. |
+| O DynamoDB é a verdade e a fila só avisa; a varredura recupera o que se perdeu | Mais escritas por pagamento, e cerca de 40s para recuperar uma mensagem perdida |
+| O estorno reserva o saldo antes de chamar o gateway | Um pedido válido pode receber `422` por um tempo até o gateway responder |
+
+## 3. Métricas e alertas do primeiro dia:
+
+| Alerta | O que fazer |
+| --- | --- |
+| Qualquer log de cobrança em dobro | Estornar no painel a cobrança que não vale |
+| Mensagem na DLQ | Ver o erro, corrigir e reenviar. O pagamento não se perde, porque a varredura continua a republicá-lo. |
+| Pagamento em `UNKNOWN` há mais de 15 min | Conferir no painel do gateway |
+| Estorno sem confirmação | Conferir no painel e fazer por lá se não saiu |
+| Queda na aprovação ou aumento de timeout por gateway | Trocar `GATEWAY_ORDER`, sem retirar o gateway da lista |
+| Item vencido mais antigo no índice passando de 5 min | Ver se há worker no ar e aumentar a quantidade |
+| Muitos webhooks recusados por assinatura | Conferir o segredo; se estiver certo, tratar como ataque |
+
+## 4. O que quebra primeiro com 100 vezes mais volume:
+
+1. **Fila FIFO:** está no modo padrão, limitado pela AWS a cerca de 300 chamadas por segundo por operação, sem lotes. A solução é o modo de alta vazão, que combina com o nosso grupo por pagamento, e apagar em lote.
+2. **Varredura:** republica cerca de 80 itens por segundo. Com muitas assinaturas vencendo juntas, atrasa. A solução é paginar e separar as assinaturas.
+3. **Workers:** cada um processa 20 trabalhos por vez. Aumentar a quantidade resolve até o limite dos gateways.
+
+## 5. O que ficou de fora:
+
+- conciliação diária com os gateways;
+- métricas implementadas;
+- expiração das chaves de idempotência;
+- autenticação da API;
+- reativação de assinatura;

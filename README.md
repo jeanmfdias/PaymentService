@@ -25,3 +25,10 @@ Rodar os testes `docker compose run --rm --build testes`
 | Testes da API, com `-race`, LocalStack e simulador | `docker compose run --rm --build testes` |
 | Testes de legado/ e simulador/, com -race | `docker compose run --rm testes-raiz` |
 
+## Logs
+
+Todo o log da aplicação em produção poderia ser enviado para algum serviço, p.e. Grafana, ou registrado em algum banco de dados, para esse projeto deixei em arquivo salvando na pasta `./tmp`
+
+## AI
+
+Uso de AI com Claude para planejamento, desenvolvimento e principalmente suite de teste e testes de QA. A cada etapa finalizada o agente de QA entrou em ação validando os resultados
