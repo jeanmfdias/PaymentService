@@ -200,7 +200,7 @@ func TestGet(t *testing.T) {
 	}
 	// Fora de ordem, e com mais de nove para exercitar os zeros à esquerda.
 	for n := 11; n >= 1; n-- {
-		item, err := attributevalue.MarshalMap(attemptItem{PK: paymentPK(p.ID), SK: attemptSK(n), ID: fmt.Sprintf("att_%d", n), Gateway: "atlas"})
+		item, err := attributevalue.MarshalMap(attemptItem{PK: paymentPK(p.ID), SK: attemptSK(n), ID: fmt.Sprintf("att_%d", n), Gateway: "atlas", CreatedAt: formatTime(p.CreatedAt)})
 		if err != nil {
 			t.Fatal(err)
 		}

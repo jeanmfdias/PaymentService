@@ -88,7 +88,7 @@ func (h paymentHandler) fail(w http.ResponseWriter, r *http.Request, err error) 
 func toPaymentResponse(p payment.Payment) paymentResponse {
 	attempts := make([]attemptResponse, 0, len(p.Attempts)) // vazio vira [], não null
 	for _, a := range p.Attempts {
-		attempts = append(attempts, attemptResponse{ID: a.ID, Gateway: a.Gateway, Status: a.Status,
+		attempts = append(attempts, attemptResponse{ID: a.ID, Gateway: a.Gateway, Status: string(a.Status),
 			DeclineCode: nullable(a.DeclineCode), ProviderReference: nullable(a.ProviderReference)})
 	}
 	return paymentResponse{ID: p.ID, Status: p.Status, Amount: p.Amount, Currency: p.Currency,

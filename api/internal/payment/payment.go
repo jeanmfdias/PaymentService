@@ -39,11 +39,24 @@ type Payment struct {
 	NextActionAt time.Time
 }
 
+type AttemptStatus string
+
+const (
+	AttemptSending  AttemptStatus = "SENDING" // gravada antes de chamar o gateway
+	AttemptPending  AttemptStatus = "PENDING"
+	AttemptUnknown  AttemptStatus = "UNKNOWN"
+	AttemptCaptured AttemptStatus = "CAPTURED"
+	AttemptDeclined AttemptStatus = "DECLINED"
+	AttemptFailed   AttemptStatus = "FAILED" // o gateway não processou
+)
+
 // Attempt é uma tentativa de cobrança em um gateway.
 type Attempt struct {
 	ID                string
+	Number            int // começa em 1
 	Gateway           string
-	Status            string
+	Status            AttemptStatus
 	DeclineCode       string
 	ProviderReference string
+	CreatedAt         time.Time
 }

@@ -2,7 +2,6 @@ package repository
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -69,8 +68,7 @@ func (r *Payments) PostponeDue(ctx context.Context, d payment.Due, next time.Tim
 			":current": &types.AttributeValueMemberS{Value: formatTime(d.At)},
 		},
 	})
-	var lost *types.ConditionalCheckFailedException
-	if errors.As(err, &lost) {
+	if lostRace(err) {
 		return false, nil
 	}
 	if err != nil {

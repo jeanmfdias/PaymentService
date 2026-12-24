@@ -9,11 +9,11 @@ FROM base AS testes
 CMD ["go", "test", "-race", "-count=1", "./..."]
 
 FROM base AS build
-RUN CGO_ENABLED=0 go build -o /api ./cmd/api
+RUN CGO_ENABLED=0 go build -o /out/ ./cmd/api ./cmd/worker
 
 FROM alpine:3.20
 RUN adduser -D -H app
-COPY --from=build /api /api
+COPY --from=build /out/ /usr/local/bin/
 USER app
 EXPOSE 8080
-ENTRYPOINT ["/api"]
+CMD ["api"]

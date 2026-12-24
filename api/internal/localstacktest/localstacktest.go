@@ -3,7 +3,7 @@ package localstacktest
 
 import (
 	"context"
-	"fmt"
+	"crypto/rand"
 	"os"
 	"testing"
 	"time"
@@ -32,7 +32,7 @@ func Config(t *testing.T) (context.Context, aws.Config) {
 // TableName devolve um nome exclusivo e apaga a tabela no fim do teste.
 func TableName(t *testing.T, db *dynamodb.Client) string {
 	t.Helper()
-	name := fmt.Sprintf("teste-%d", time.Now().UnixNano())
+	name := "teste-" + rand.Text()
 	t.Cleanup(func() {
 		_, _ = db.DeleteTable(context.Background(), &dynamodb.DeleteTableInput{TableName: aws.String(name)})
 	})
@@ -43,7 +43,7 @@ func TableName(t *testing.T, db *dynamodb.Client) string {
 // duas no fim do teste.
 func QueueNames(t *testing.T, client *sqs.Client) (queue, dlq string) {
 	t.Helper()
-	prefix := fmt.Sprintf("teste-%d", time.Now().UnixNano())
+	prefix := "teste-" + rand.Text()
 	queue, dlq = prefix+".fifo", prefix+"-dlq.fifo"
 	t.Cleanup(func() {
 		for _, name := range []string{queue, dlq} {

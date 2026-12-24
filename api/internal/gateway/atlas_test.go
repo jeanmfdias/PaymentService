@@ -1,0 +1,108 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"desafio/api/internal/payment"
+)
+
+var charge = payment.ChargeRequest{AttemptID: "att_1", Amount: 1050, Currency: "USD", CardToken: "tok_ok"}
+
+func reply(t *testing.T, status int, body string) *Atlas {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return NewAtlas(srv.URL, "chave", time.Second)
+}
+
+func check(t *testing.T, got payment.ChargeResult, outcome payment.Outcome, code, reference string) {
+	t.Helper()
+	if got.Outcome != outcome || got.DeclineCode != code || got.Reference != reference {
+		t.Fatalf("resultado = %+v, esperava %s %q %q", got, outcome, code, reference)
+	}
+}
+
+func TestAtlasChargeOutcomes(t *testing.T) {
+	cases := map[string]struct {
+		status          int
+		body            string
+		outcome         payment.Outcome
+		code, reference string
+	}{
+		"aprovado":            {200, `{"id":"at_1","status":"succeeded"}`, payment.OutcomeApproved, "", "at_1"},
+		"pendente":            {202, `{"id":"at_1","status":"pending"}`, payment.OutcomePending, "", "at_1"},
+		"recusado":            {402, `{"id":"at_1","status":"failed","error":{"code":"stolen_card"}}`, payment.OutcomeDeclined, "stolen_card", "at_1"},
+		"fora do ar":          {503, `{"error":{"code":"unavailable"}}`, payment.OutcomeNotProcessed, "", ""},
+		"fora do ar sem JSON": {503, `<html>`, payment.OutcomeNotProcessed, "", ""},
+		"pedido inválido":     {400, `{"error":{"code":"invalid_request"}}`, payment.OutcomeNotProcessed, "", ""},
+		"chave já usada":      {409, `{"error":{"code":"idempotency_mismatch"}}`, payment.OutcomeUnknown, "", ""},
+		"erro interno":        {500, `{}`, payment.OutcomeUnknown, "", ""},
+		"proxy sem resposta":  {504, `<html>`, payment.OutcomeUnknown, "", ""},
+		"aprovado ilegível":   {200, `{"id":`, payment.OutcomeUnknown, "", ""},
+		"aprovado sem id":     {200, `{"status":"succeeded"}`, payment.OutcomeUnknown, "", ""},
+		"status desconhecido": {200, `{"id":"at_1","status":"outro"}`, payment.OutcomeUnknown, "", ""},
+		"recusado sem motivo": {402, `{}`, payment.OutcomeUnknown, "", ""},
+		"redirecionamento":    {307, `{}`, payment.OutcomeUnknown, "", ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			check(t, reply(t, tc.status, tc.body).Charge(context.Background(), charge), tc.outcome, tc.code, tc.reference)
+		})
+	}
+}
+
+func TestAtlasLookupOutcomes(t *testing.T) {
+	cases := map[string]struct {
+		status          int
+		body            string
+		outcome         payment.Outcome
+		code, reference string
+	}{
+		"aprovado":       {200, `{"data":[{"id":"at_1","status":"succeeded"}]}`, payment.OutcomeApproved, "", "at_1"},
+		"pendente":       {200, `{"data":[{"id":"at_1","status":"pending"}]}`, payment.OutcomePending, "", "at_1"},
+		"recusado":       {200, `{"data":[{"id":"at_1","status":"failed","error":{"code":"do_not_honor"}}]}`, payment.OutcomeDeclined, "do_not_honor", "at_1"},
+		"não existe":     {200, `{"data":[]}`, payment.OutcomeNotFound, "", ""},
+		"sem data":       {200, `{}`, payment.OutcomeUnknown, "", ""},
+		"fora do ar":     {503, `{}`, payment.OutcomeUnknown, "", ""},
+		"não autorizado": {401, `{}`, payment.OutcomeUnknown, "", ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			check(t, reply(t, tc.status, tc.body).Lookup(context.Background(), "att_1"), tc.outcome, tc.code, tc.reference)
+		})
+	}
+}
+
+func TestAtlasTimeoutAndNetworkErrorAreUnknown(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	slow := NewAtlas(srv.URL, "chave", 50*time.Millisecond)
+	check(t, slow.Charge(context.Background(), charge), payment.OutcomeUnknown, "", "")
+	check(t, slow.Lookup(context.Background(), "att_1"), payment.OutcomeUnknown, "", "")
+	close(release)
+	srv.Close()
+	check(t, slow.Charge(context.Background(), charge), payment.OutcomeUnknown, "", "")
+}
+
+func TestAtlasRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		want := map[string]any{"amount": 1050.0, "currency": "USD", "card_token": "tok_ok", "metadata": map[string]any{"attempt_id": "att_1"}}
+		if fmt.Sprint(body) != fmt.Sprint(want) || r.Header.Get("Idempotency-Key") != "att_1" || r.Header.Get("Authorization") != "Bearer chave" {
+			t.Errorf("pedido inesperado: %v %v", body, r.Header)
+		}
+		fmt.Fprint(w, `{"id":"at_1","status":"succeeded"}`)
+	}))
+	defer srv.Close()
+	check(t, NewAtlas(srv.URL, "chave", time.Second).Charge(context.Background(), charge), payment.OutcomeApproved, "", "at_1")
+}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"math/rand/v2"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -26,8 +25,6 @@ const (
 	// DueShards divide os pendentes em partições do índice, para que todas as
 	// criações não caiam em uma só.
 	DueShards = 8
-
-	maxTransactionTries = 10
 
 	// Largura fixa: a ordem alfabética é a ordem do tempo.
 	timeLayout = "2006-01-02T15:04:05.000Z"
@@ -67,6 +64,7 @@ type attemptItem struct {
 	Status            string
 	DeclineCode       string `dynamodbav:",omitempty"`
 	ProviderReference string `dynamodbav:",omitempty"`
+	CreatedAt         string
 }
 
 type idempotencyItem struct {
@@ -114,32 +112,14 @@ func (r *Payments) Create(ctx context.Context, p payment.Payment, rec idempotenc
 		{Put: &types.Put{TableName: &r.table, Item: item, ConditionExpression: notExists}},
 	}}
 
-	for try := 1; ; try++ {
-		_, err = r.db.TransactWriteItems(ctx, in)
-		if err == nil {
-			return rec, nil
-		}
-		if cancelledBy(err, 0, "ConditionalCheckFailed") {
-			return r.getIdempotency(ctx, rec.Scope, rec.Key)
-		}
-		// Outra transação está gravando a mesma chave e ainda não terminou. O
-		// SDK não repete este erro sozinho.
-		if !cancelledBy(err, 0, "TransactionConflict") || try == maxTransactionTries {
-			return idempotency.Record{}, fmt.Errorf("gravar pagamento %s: %w", p.ID, err)
-		}
-		select {
-		case <-ctx.Done():
-			return idempotency.Record{}, ctx.Err()
-		case <-time.After(time.Duration(try)*10*time.Millisecond + rand.N(20*time.Millisecond)):
-		}
+	err = r.transact(ctx, in)
+	if cancelledBy(err, 0, "ConditionalCheckFailed") {
+		return r.getIdempotency(ctx, rec.Scope, rec.Key)
 	}
-}
-
-// cancelledBy diz se a transação foi cancelada por code no item de índice i.
-func cancelledBy(err error, i int, code string) bool {
-	var cancelled *types.TransactionCanceledException
-	return errors.As(err, &cancelled) && i < len(cancelled.CancellationReasons) &&
-		aws.ToString(cancelled.CancellationReasons[i].Code) == code
+	if err != nil {
+		return idempotency.Record{}, fmt.Errorf("gravar pagamento %s: %w", p.ID, err)
+	}
+	return rec, nil
 }
 
 func (r *Payments) getIdempotency(ctx context.Context, scope, key string) (idempotency.Record, error) {
@@ -203,8 +183,13 @@ func (r *Payments) Get(ctx context.Context, id string) (payment.Payment, error) 
 			if err := attributevalue.UnmarshalMap(raw, &a); err != nil {
 				return payment.Payment{}, fmt.Errorf("decodificar tentativa de %s: %w", id, err)
 			}
-			attempts = append(attempts, payment.Attempt{ID: a.ID, Gateway: a.Gateway, Status: a.Status,
-				DeclineCode: a.DeclineCode, ProviderReference: a.ProviderReference})
+			createdAt, err := parseTime(a.CreatedAt)
+			if err != nil {
+				return payment.Payment{}, fmt.Errorf("decodificar tentativa de %s: %w", id, err)
+			}
+			attempts = append(attempts, payment.Attempt{ID: a.ID, Number: len(attempts) + 1, Gateway: a.Gateway,
+				Status: payment.AttemptStatus(a.Status), DeclineCode: a.DeclineCode,
+				ProviderReference: a.ProviderReference, CreatedAt: createdAt})
 		}
 	}
 	if !found {
