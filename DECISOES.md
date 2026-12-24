@@ -27,22 +27,22 @@ Uma única tabela, `payments`, com chave `PK` + `SK` e cobrança por requisiçã
 | `DuePK` | `DUE#<0 a 7>`, calculado do id do pagamento |
 | `DueSK` | momento em que o pagamento passa a ser considerado parado: 30 segundos após a criação |
 
-Índice sem `Scan`, os pagamentos gravados que não chegaram à fila. Ele é esparso: só contém itens com `DuePK` e `DueSK`. As 8 partições evitam concentrar todas as criações em uma só, e em troca a busca precisa de 8 consultas. Ele projeta apenas as chaves. O processo que o consulta e republica na fila ainda não existe.
+O índice permite achar, sem `Scan`, os pagamentos gravados que não chegaram à fila. Ele é esparso: só contém itens com `DuePK` e `DueSK`. As 8 partições evitam concentrar todas as criações em uma só, e em troca a busca precisa de 8 consultas. Ele projeta apenas as chaves. O processo que o consulta e republica na fila ainda não existe.
 
 ### Consultas
 
-| Necessidade | Operação | Consistência |
-| --- | --- | --- |
-| Pagamento com as tentativas | `Query` em `PK = PAY#<id>` | Forte |
-| Dono de uma `Idempotency-Key` | `GetItem` em `IDEM#<escopo>#<chave>` | Forte |
-| Pagamentos parados (a implementar) | `Query` no `due-index`, por partição, com `DueSK <= agora` | Eventual |
+| Necessidade | Usada por | Operação | Consistência |
+| --- | --- | --- | --- |
+| Pagamento com as tentativas | `GET /v1/payments/{id}` e repetição do `POST` | `Query` em `PK = PAY#<id>` | Forte |
+| Dono de uma `Idempotency-Key` | `POST /v1/payments`, quando a chave já existe | `GetItem` em `IDEM#<escopo>#<chave>` | Forte |
+| Pagamentos parados | Republicação na fila (a implementar) | `Query` no `due-index`, por partição, com `DueSK <= agora` | Eventual |
 
 ### Escrita condicional e transação
 
-A criação usa `TransactWriteItems` para gravar a chave de idempotência e o pagamento, os dois com `attribute_not_exists(PK)`.
+O `POST /v1/payments` usa `TransactWriteItems` para gravar a chave de idempotência e o pagamento, os dois com `attribute_not_exists(PK)`.
 
 - **Por que transação:** uma chave sem pagamento prenderia o cliente, e um pagamento sem chave permitiria criar outro.
-- **Por que condição:** entre chamadas simultâneas com a mesma chave, só uma grava. As outras leem o registro vencedor: com o mesmo hash, recebem o mesmo pagamento; com outro, o erro de chave reutilizada.
+- **Por que condição:** entre chamadas simultâneas com a mesma chave, só uma grava. As outras leem o registro vencedor: com o mesmo hash, recebem o mesmo pagamento, no estado atual; com outro, `409`.
 - **Conflito entre transações:** é repetido até 10 vezes, com espera crescente.
 
 ### Onde a leitura pode estar desatualizada
