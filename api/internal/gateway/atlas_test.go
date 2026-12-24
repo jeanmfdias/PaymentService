@@ -45,14 +45,14 @@ func TestAtlasChargeOutcomes(t *testing.T) {
 		"pendente":            {202, `{"id":"at_1","status":"pending"}`, payment.OutcomePending, "", "at_1"},
 		"recusado":            {402, `{"id":"at_1","status":"failed","error":{"code":"stolen_card"}}`, payment.OutcomeDeclined, "stolen_card", "at_1"},
 		"fora do ar":          {503, `{"error":{"code":"unavailable"}}`, payment.OutcomeNotProcessed, "", ""},
-		"fora do ar sem JSON": {503, `<html>`, payment.OutcomeNotProcessed, "", ""},
+		"fora do ar sem JSON": {503, `<html>`, payment.OutcomeUnknown, "", ""},
 		"pedido inválido":     {400, `{"error":{"code":"invalid_request"}}`, payment.OutcomeNotProcessed, "", ""},
 		"chave já usada":      {409, `{"error":{"code":"idempotency_mismatch"}}`, payment.OutcomeUnknown, "", ""},
 		"erro interno":        {500, `{}`, payment.OutcomeUnknown, "", ""},
 		"proxy sem resposta":  {504, `<html>`, payment.OutcomeUnknown, "", ""},
 		"aprovado ilegível":   {200, `{"id":`, payment.OutcomeUnknown, "", ""},
 		"aprovado sem id":     {200, `{"status":"succeeded"}`, payment.OutcomeUnknown, "", ""},
-		"status desconhecido": {200, `{"id":"at_1","status":"outro"}`, payment.OutcomeUnknown, "", ""},
+		"status desconhecido": {200, `{"id":"at_1","status":"outro"}`, payment.OutcomeUnknown, "", "at_1"},
 		"recusado sem motivo": {402, `{}`, payment.OutcomeUnknown, "", ""},
 		"redirecionamento":    {307, `{}`, payment.OutcomeUnknown, "", ""},
 	}
@@ -134,6 +134,7 @@ func TestAtlasChargeIsSentOnlyOnce(t *testing.T) {
 					_ = conn.Close()
 				default:
 					w.WriteHeader(http.StatusServiceUnavailable)
+					fmt.Fprint(w, `{"error":{"code":"unavailable"}}`)
 				}
 			}))
 			defer srv.Close()
@@ -145,5 +146,18 @@ func TestAtlasChargeIsSentOnlyOnce(t *testing.T) {
 				t.Fatalf("resultado = %s com %d envios nesta cobrança, esperava UNKNOWN com 1", got.Outcome, n-1)
 			}
 		})
+	}
+}
+
+func TestAtlasUnreadableSuccessIsAccepted(t *testing.T) {
+	for body, want := range map[string]bool{`{"id":`: true, `{}`: true, `{"id":"at_1","status":"outro"}`: true} {
+		for _, status := range []int{200, 202} {
+			if got := reply(t, status, body).Charge(context.Background(), charge); got.Outcome != payment.OutcomeUnknown || got.Accepted != want {
+				t.Errorf("status %d, corpo %s = %+v, esperava UNKNOWN com indício de cobrança", status, body, got)
+			}
+		}
+	}
+	if got := reply(t, 503, `<html>`).Charge(context.Background(), charge); got.Accepted {
+		t.Error("um 503 não é indício de cobrança")
 	}
 }

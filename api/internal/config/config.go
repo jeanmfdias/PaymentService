@@ -15,10 +15,17 @@ type Config struct {
 	TableName     string
 	PaymentsQueue string
 	PaymentsDLQ   string
-	AtlasURL      string
-	AtlasKey      string
+	// Gateways na ordem da cascata.
+	Gateways []Gateway
 	// WorkerConcurrency é quantos pagamentos um worker processa ao mesmo tempo.
 	WorkerConcurrency int
+}
+
+// Gateway é a configuração de um gateway: ATLAS_URL e ATLAS_KEY, por exemplo.
+type Gateway struct {
+	Name string
+	URL  string
+	Key  string
 }
 
 func Load() (Config, error) {
@@ -27,14 +34,17 @@ func Load() (Config, error) {
 		TableName:     env("DYNAMODB_TABLE", "payments"),
 		PaymentsQueue: env("PAYMENTS_QUEUE", "payments.fifo"),
 		PaymentsDLQ:   env("PAYMENTS_DLQ", "payments-dlq.fifo"),
-		AtlasURL:      env("ATLAS_URL", "http://localhost:9090"),
-		AtlasKey:      os.Getenv("ATLAS_KEY"),
 	}
 	// A SQS exige o sufixo em filas FIFO, e a DLQ de uma FIFO também é FIFO.
 	for _, name := range []string{cfg.PaymentsQueue, cfg.PaymentsDLQ} {
 		if !strings.HasSuffix(name, ".fifo") {
 			return Config{}, fmt.Errorf("fila %q deve terminar em .fifo", name)
 		}
+	}
+	for _, name := range strings.Split(env("GATEWAY_ORDER", "atlas,boreal"), ",") {
+		name = strings.TrimSpace(name)
+		prefix := strings.ToUpper(name)
+		cfg.Gateways = append(cfg.Gateways, Gateway{Name: name, URL: os.Getenv(prefix + "_URL"), Key: os.Getenv(prefix + "_KEY")})
 	}
 	var err error
 	if cfg.WorkerConcurrency, err = strconv.Atoi(env("WORKER_CONCURRENCY", "20")); err != nil || cfg.WorkerConcurrency < 1 {

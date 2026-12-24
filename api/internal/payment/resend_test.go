@@ -15,13 +15,24 @@ type scriptedGateway struct {
 	charge, lookup payment.Outcome
 	reference      string // devolvida por Charge
 	charges        int
+	name           string
+	repeats        bool // sem idempotência, como o Boreal
+	code           string
+	accepted       bool
 }
 
-func (g *scriptedGateway) Name() string { return "atlas" }
+func (g *scriptedGateway) Name() string {
+	if g.name == "" {
+		return "atlas"
+	}
+	return g.name
+}
+
+func (g *scriptedGateway) Idempotent() bool { return !g.repeats }
 
 func (g *scriptedGateway) Charge(context.Context, payment.ChargeRequest) payment.ChargeResult {
 	g.charges++
-	return payment.ChargeResult{Outcome: g.charge, Reference: g.reference}
+	return payment.ChargeResult{Outcome: g.charge, DeclineCode: g.code, Reference: g.reference, Accepted: g.accepted}
 }
 
 func (g *scriptedGateway) Lookup(context.Context, string) payment.ChargeResult {
@@ -30,7 +41,7 @@ func (g *scriptedGateway) Lookup(context.Context, string) payment.ChargeResult {
 
 func processAt(ctx context.Context, t *testing.T, repo *repository.Payments, g payment.Gateway, id string, at time.Time) payment.Payment {
 	t.Helper()
-	proc := payment.NewProcessor(repo, g, quiet)
+	proc := payment.NewProcessor(repo, payment.Cascade{g}, quiet)
 	proc.SetClock(func() time.Time { return at })
 	if err := proc.Process(ctx, id); err != nil {
 		t.Fatal(err)

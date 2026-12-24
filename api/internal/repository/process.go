@@ -42,8 +42,9 @@ func (r *Payments) Claim(ctx context.Context, lease payment.Lease, now time.Time
 	return true, nil
 }
 
-// StartAttempt usa transação para que só o dono da posse abra a tentativa.
-func (r *Payments) StartAttempt(ctx context.Context, lease payment.Lease, a payment.Attempt) error {
+// StartAttempt usa transação para que só o dono da posse abra a tentativa, e
+// para que a troca de gateway não tenha estado intermediário.
+func (r *Payments) StartAttempt(ctx context.Context, lease payment.Lease, previous *payment.Attempt, a payment.Attempt) error {
 	item, err := attributevalue.MarshalMap(attemptItem{
 		PK: paymentPK(lease.PaymentID), SK: attemptSK(a.Number), ID: a.ID, Gateway: a.Gateway,
 		Status: string(a.Status), CreatedAt: formatTime(a.CreatedAt),
@@ -52,10 +53,14 @@ func (r *Payments) StartAttempt(ctx context.Context, lease payment.Lease, a paym
 	if err != nil {
 		return fmt.Errorf("montar tentativa %s: %w", a.ID, err)
 	}
-	err = r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+	items := []types.TransactWriteItem{
 		r.ownedBy(lease),
 		{Put: &types.Put{TableName: &r.table, Item: item, ConditionExpression: aws.String("attribute_not_exists(PK)")}},
-	}})
+	}
+	if previous != nil {
+		items = append(items, r.updateAttempt(lease.PaymentID, *previous))
+	}
+	err = r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
 	return leaseError(err, "gravar tentativa "+a.ID)
 }
 
@@ -90,25 +95,30 @@ func (r *Payments) SaveOutcome(ctx context.Context, lease payment.Lease, p payme
 		update = "SET #status = :status, DueSK = :due REMOVE LeaseToken, LeaseUntil"
 		values[":due"] = str(formatTime(p.NextActionAt))
 	}
-	status := map[string]string{"#status": "Status"} // palavra reservada
-
 	err := r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
 		{Update: &types.Update{
 			TableName: &r.table, Key: itemKey(paymentPK(p.ID), metaSK),
 			UpdateExpression: &update, ConditionExpression: aws.String("LeaseToken = :token"),
-			ExpressionAttributeNames: status, ExpressionAttributeValues: values,
+			ExpressionAttributeNames:  map[string]string{"#status": "Status"}, // palavra reservada
+			ExpressionAttributeValues: values,
 		}},
-		{Update: &types.Update{
-			TableName: &r.table, Key: itemKey(paymentPK(p.ID), attemptSK(a.Number)),
-			UpdateExpression:         aws.String("SET #status = :status, DeclineCode = :code, ProviderReference = :reference"),
-			ConditionExpression:      aws.String("attribute_exists(PK)"),
-			ExpressionAttributeNames: status,
-			ExpressionAttributeValues: map[string]types.AttributeValue{
-				":status": str(string(a.Status)), ":code": str(a.DeclineCode), ":reference": str(a.ProviderReference),
-			},
-		}},
+		r.updateAttempt(p.ID, a),
 	}})
 	return leaseError(err, "gravar resultado de "+a.ID)
+}
+
+// updateAttempt grava o resultado conhecido de uma tentativa.
+func (r *Payments) updateAttempt(paymentID string, a payment.Attempt) types.TransactWriteItem {
+	return types.TransactWriteItem{Update: &types.Update{
+		TableName: &r.table, Key: itemKey(paymentPK(paymentID), attemptSK(a.Number)),
+		UpdateExpression:         aws.String("SET #status = :status, DeclineCode = :code, ProviderReference = :reference, Accepted = :accepted"),
+		ConditionExpression:      aws.String("attribute_exists(PK)"),
+		ExpressionAttributeNames: map[string]string{"#status": "Status"},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":status": str(string(a.Status)), ":code": str(a.DeclineCode), ":reference": str(a.ProviderReference),
+			":accepted": &types.AttributeValueMemberBOOL{Value: a.Accepted},
+		},
+	}}
 }
 
 func leaseError(err error, action string) error {

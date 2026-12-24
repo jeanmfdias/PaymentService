@@ -46,13 +46,16 @@ services:
     command: ["worker"]
     environment:
       <<: *api-env
+      GATEWAY_ORDER: atlas,boreal # ordem da cascata
       ATLAS_URL: http://simulador:9090
       ATLAS_KEY: atlas_test_key
+      BOREAL_URL: http://simulador:9090
+      BOREAL_KEY: boreal_test_key
     depends_on:
       localstack: { condition: service_healthy }
       simulador: { condition: service_started }
     # Tempo para concluir uma cobrança em andamento antes de ser morto.
-    stop_grace_period: 30s
+    stop_grace_period: 45s
 
   # Só roda quando chamado: docker compose run --rm --build testes
   testes:
@@ -64,6 +67,8 @@ services:
       <<: *api-env
       ATLAS_URL: http://simulador:9090
       ATLAS_KEY: atlas_test_key
+      BOREAL_URL: http://simulador:9090
+      BOREAL_KEY: boreal_test_key
     depends_on:
       localstack: { condition: service_healthy }
       simulador: { condition: service_started }

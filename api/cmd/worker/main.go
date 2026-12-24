@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -38,8 +37,9 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if cfg.AtlasKey == "" {
-		return errors.New("ATLAS_KEY é obrigatória")
+	cascade, err := gateway.NewCascade(cfg.Gateways)
+	if err != nil {
+		return fmt.Errorf("configurar gateways: %w", err)
 	}
 	res, err := infra.Setup(ctx, cfg)
 	if err != nil {
@@ -48,7 +48,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 
 	repo := repository.NewPayments(res.DB, cfg.TableName)
 	payments := payment.NewService(repo, queue.NewPublisher(res.SQS, res.QueueURL), log)
-	processor := payment.NewProcessor(repo, gateway.NewAtlas(cfg.AtlasURL, cfg.AtlasKey, gateway.Timeout), log)
+	processor := payment.NewProcessor(repo, cascade, log)
 	consumer := worker.NewConsumer(log, queue.NewConsumer(res.SQS, res.QueueURL, log), processor, cfg.WorkerConcurrency, payment.ProcessTimeout)
 	sweeper := worker.NewSweeper(log, payments, sweepInterval)
 

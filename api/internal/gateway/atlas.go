@@ -14,13 +14,6 @@ import (
 	"desafio/api/internal/payment"
 )
 
-const (
-	// Timeout é o tempo total de uma chamada, incluindo ler a resposta.
-	Timeout = 5 * time.Second
-
-	maxResponseBytes = 1 << 20
-)
-
 type Atlas struct {
 	baseURL string
 	key     string
@@ -30,14 +23,12 @@ type Atlas struct {
 var _ payment.Gateway = (*Atlas)(nil)
 
 func NewAtlas(baseURL, key string, timeout time.Duration) *Atlas {
-	return &Atlas{baseURL: baseURL, key: key, client: &http.Client{
-		Timeout: timeout,
-		// Seguir um redirecionamento poderia repetir a cobrança em outro lugar.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	return &Atlas{baseURL: baseURL, key: key, client: newClient(timeout)}
 }
 
 func (a *Atlas) Name() string { return "atlas" }
+
+func (a *Atlas) Idempotent() bool { return true }
 
 type atlasCharge struct {
 	ID     string      `json:"id"`
@@ -63,11 +54,11 @@ func (a *Atlas) Charge(ctx context.Context, in payment.ChargeRequest) payment.Ch
 		"metadata": map[string]string{"attempt_id": in.AttemptID},
 	})
 	if err != nil {
-		return payment.ChargeResult{Outcome: payment.OutcomeNotProcessed, Err: err}
+		return notProcessed(err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/atlas/charges", bytes.NewReader(body))
 	if err != nil {
-		return payment.ChargeResult{Outcome: payment.OutcomeNotProcessed, Err: err}
+		return notProcessed(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", in.AttemptID)
@@ -78,14 +69,15 @@ func (a *Atlas) Charge(ctx context.Context, in payment.ChargeRequest) payment.Ch
 
 	var charge atlasCharge
 	status, err := a.do(req, &charge)
-	if status == http.StatusServiceUnavailable {
-		return payment.ChargeResult{Outcome: payment.OutcomeNotProcessed, Err: fmt.Errorf("atlas: status %d", status)}
+	success := status == http.StatusOK || status == http.StatusAccepted
+	if err != nil && success {
+		return accepted("", err)
 	}
 	if err != nil {
 		return unknown(err)
 	}
 	switch {
-	case status == http.StatusOK || status == http.StatusAccepted:
+	case success:
 		return charge.result()
 	case status == http.StatusPaymentRequired && charge.code() != "":
 		return payment.ChargeResult{Outcome: payment.OutcomeDeclined, DeclineCode: charge.code(), Reference: charge.ID}
@@ -93,9 +85,10 @@ func (a *Atlas) Charge(ctx context.Context, in payment.ChargeRequest) payment.Ch
 	// se o pedido chegou a ser processado.
 	case status == http.StatusConflict || status == http.StatusRequestTimeout || status == http.StatusPaymentRequired:
 		return unknown(fmt.Errorf("atlas: status %d, código %q", status, charge.code()))
-	case status >= 400 && status < 500:
-		return payment.ChargeResult{Outcome: payment.OutcomeNotProcessed,
-			Err: fmt.Errorf("atlas recusou o pedido: status %d, código %q", status, charge.code())}
+	// Só com o código de erro do Atlas: um proxy também responde 503 ou 4xx, e
+	// pode fazer isso depois de ter repassado o pedido.
+	case charge.code() != "" && (status == http.StatusServiceUnavailable || status >= 400 && status < 500):
+		return notProcessed(fmt.Errorf("atlas não processou: status %d, código %q", status, charge.code()))
 	}
 	return unknown(fmt.Errorf("atlas: status %d", status))
 }
@@ -134,7 +127,7 @@ func (c atlasCharge) result() payment.ChargeResult {
 	case c.Status == "failed":
 		return payment.ChargeResult{Outcome: payment.OutcomeDeclined, DeclineCode: c.code(), Reference: c.ID}
 	}
-	return unknown(fmt.Errorf("atlas: cobrança %q com status %q", c.ID, c.Status))
+	return accepted(c.ID, fmt.Errorf("atlas: cobrança %q com status %q", c.ID, c.Status))
 }
 
 // do devolve o status mesmo quando o corpo é ilegível.
@@ -149,8 +142,4 @@ func (a *Atlas) do(req *http.Request, dst any) (int, error) {
 		return res.StatusCode, fmt.Errorf("resposta ilegível do atlas, status %d: %w", res.StatusCode, err)
 	}
 	return res.StatusCode, nil
-}
-
-func unknown(err error) payment.ChargeResult {
-	return payment.ChargeResult{Outcome: payment.OutcomeUnknown, Err: err}
 }

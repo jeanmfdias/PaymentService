@@ -60,4 +60,5 @@ type Attempt struct {
 	ProviderReference string
 	CreatedAt         time.Time
 	SentAt            time.Time // último envio ao gateway
+	Accepted          bool      // há indício de que o gateway cobrou
 }

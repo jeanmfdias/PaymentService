@@ -11,11 +11,11 @@ import (
 )
 
 const (
-	// ProcessTimeout limita um processamento: uma consulta e uma cobrança, de
-	// até 5 s cada, mais as escritas. A ordem importa:
+	// ProcessTimeout limita um processamento: uma consulta e uma cobrança
+	// por gateway, de até 5 s cada, mais as escritas. A ordem importa:
 	// ProcessTimeout < leaseDuration < visibility timeout da fila (60 s).
-	ProcessTimeout = 20 * time.Second
-	leaseDuration  = 30 * time.Second
+	ProcessTimeout = 30 * time.Second
+	leaseDuration  = 40 * time.Second
 
 	minRecheckDelay = 10 * time.Second
 	maxRecheckDelay = 10 * time.Minute
@@ -30,7 +30,7 @@ var ErrLeaseLost = errors.New("outro worker assumiu o pagamento")
 
 // Lease é a posse temporária de um pagamento por um worker. Ela evita trabalho
 // repetido, mas não é o que impede a cobrança dupla: isso vem da tentativa
-// gravada antes da chamada e do AttemptID fixo.
+// gravada antes de cada chamada e da consulta antes de qualquer reenvio.
 type Lease struct {
 	PaymentID string
 	Token     string
@@ -44,7 +44,9 @@ type ProcessRepository interface {
 	// adia o vencimento para o fim da posse.
 	Claim(ctx context.Context, lease Lease, now time.Time) (bool, error)
 	Get(ctx context.Context, id string) (Payment, error)
-	StartAttempt(ctx context.Context, lease Lease, a Attempt) error
+	// StartAttempt grava a nova tentativa e, na mesma escrita, o resultado da
+	// anterior, se houver.
+	StartAttempt(ctx context.Context, lease Lease, previous *Attempt, a Attempt) error
 	// RecordResend grava a.SentAt antes de um reenvio.
 	RecordResend(ctx context.Context, lease Lease, a Attempt) error
 	// SaveOutcome grava juntos o pagamento e a tentativa, e encerra a posse.
@@ -54,13 +56,13 @@ type ProcessRepository interface {
 // Processor cobra os pagamentos que chegam pela fila.
 type Processor struct {
 	repo    ProcessRepository
-	gateway Gateway
+	cascade Cascade
 	log     *slog.Logger
 	now     func() time.Time
 }
 
-func NewProcessor(repo ProcessRepository, gateway Gateway, log *slog.Logger) *Processor {
-	return &Processor{repo: repo, gateway: gateway, log: log, now: time.Now}
+func NewProcessor(repo ProcessRepository, cascade Cascade, log *slog.Logger) *Processor {
+	return &Processor{repo: repo, cascade: cascade, log: log, now: time.Now}
 }
 
 // Process avança um pagamento. Pode ser chamado várias vezes, e ao mesmo tempo,
@@ -81,79 +83,112 @@ func (s *Processor) Process(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	attempt, result, err := s.charge(ctx, lease, p)
+	attempt, result, err := s.advance(ctx, lease, p)
 	if err != nil {
 		return err
 	}
 	return s.conclude(ctx, lease, p, attempt, result)
 }
 
-func (s *Processor) charge(ctx context.Context, lease Lease, p Payment) (Attempt, ChargeResult, error) {
+// advance descobre o resultado da tentativa em aberto, ou abre a primeira, e
+// segue a cascata enquanto o resultado permitir outro gateway.
+func (s *Processor) advance(ctx context.Context, lease Lease, p Payment) (Attempt, ChargeResult, error) {
+	var (
+		current Attempt
+		result  ChargeResult
+		err     error
+	)
 	if len(p.Attempts) == 0 {
-		a := newAttempt(p.ID, 1, s.gateway.Name(), s.clock())
-		// Gravada antes da chamada: se o processo morrer depois daqui, o próximo
-		// worker sabe que pode haver uma cobrança.
-		if err := s.repo.StartAttempt(ctx, lease, a); err != nil {
-			return Attempt{}, ChargeResult{}, err
+		if len(s.cascade) == 0 {
+			return Attempt{}, ChargeResult{}, errors.New("nenhum gateway configurado")
 		}
-		return a, s.send(ctx, p, a), nil
+		current, result, err = s.open(ctx, lease, p, s.cascade[0], nil)
+	} else {
+		current, result, err = s.resolve(ctx, lease, p, p.Attempts[len(p.Attempts)-1])
 	}
-
-	// Já houve uma chamada sem resultado conhecido: primeiro descobre a verdade.
-	a := p.Attempts[len(p.Attempts)-1]
-	result := s.gateway.Lookup(ctx, a.ID)
-	s.logResult(ctx, "cobrança consultada", p.ID, a, result)
-	if result.Outcome == OutcomeNotFound {
-		return s.resend(ctx, lease, p, a)
+	attempts := p.Attempts
+	for err == nil && allowsNext(result) {
+		attempts = append(attempts, current)
+		g, ok := s.cascade.next(attempts)
+		if !ok {
+			break
+		}
+		finished := current.with(result)
+		current, result, err = s.open(ctx, lease, p, g, &finished)
 	}
-	return a, result, nil
+	return current, result, err
 }
 
-// resend repete uma cobrança que o gateway ainda não conhece. O envio anterior
-// pode estar a caminho, mas o id é o mesmo e o gateway cobra cada id uma vez.
-func (s *Processor) resend(ctx context.Context, lease Lease, p Payment, a Attempt) (Attempt, ChargeResult, error) {
-	previous := a.SentAt
+// open grava a tentativa e cobra. Gravar antes da chamada é o que avisa o próximo
+// worker de que pode haver uma cobrança, se este morrer daqui em diante.
+func (s *Processor) open(ctx context.Context, lease Lease, p Payment, g Gateway, previous *Attempt) (Attempt, ChargeResult, error) {
+	number := 1
+	if previous != nil {
+		number = previous.Number + 1
+	}
+	a := newAttempt(p.ID, number, g.Name(), s.clock())
+	if err := s.repo.StartAttempt(ctx, lease, previous, a); err != nil {
+		return Attempt{}, ChargeResult{}, err
+	}
+	result, err := s.send(ctx, lease, p, g, a)
+	return a, result, err
+}
+
+// resolve descobre a verdade sobre uma tentativa sem resultado conhecido.
+func (s *Processor) resolve(ctx context.Context, lease Lease, p Payment, a Attempt) (Attempt, ChargeResult, error) {
+	g, ok := s.cascade.byName(a.Gateway)
+	if !ok {
+		return Attempt{}, ChargeResult{}, fmt.Errorf("gateway %q da tentativa %s não está configurado", a.Gateway, a.ID)
+	}
+	result := g.Lookup(ctx, a.ID)
+	s.logResult(ctx, "cobrança consultada", p.ID, a, result)
+	if result.Outcome != OutcomeNotFound {
+		return a, result, nil
+	}
+
+	settled := s.clock().Sub(a.SentAt) >= settleTime
+	if !g.Idempotent() && (a.Accepted || !settled) {
+		// Reenviar poderia cobrar de novo: o envio anterior ainda pode chegar, ou
+		// já houve indício de cobrança. Resta consultar outra vez.
+		return a, ChargeResult{Outcome: OutcomeUnknown}, nil
+	}
 	a.SentAt = s.clock()
 	if err := s.repo.RecordResend(ctx, lease, a); err != nil {
 		return Attempt{}, ChargeResult{}, err
 	}
-	result := s.send(ctx, p, a)
-	// A garantia vale só para este envio. O anterior ainda pode cobrar, e com
-	// uma referência do gateway a cobrança já foi aceita.
-	accepted := a.ProviderReference != ""
-	if result.Outcome == OutcomeNotProcessed && (accepted || a.SentAt.Sub(previous) < settleTime) {
+	result, err := s.send(ctx, lease, p, g, a)
+	if result.Outcome == OutcomeNotProcessed && (a.Accepted || !settled) {
+		// A garantia vale só para este envio, e não para o anterior.
 		result.Outcome = OutcomeUnknown
 	}
-	return a, result, nil
+	return a, result, err
 }
 
-func (s *Processor) send(ctx context.Context, p Payment, a Attempt) ChargeResult {
-	result := s.gateway.Charge(ctx, ChargeRequest{AttemptID: a.ID, Amount: p.Amount, Currency: p.Currency, CardToken: p.CardToken})
+func (s *Processor) send(ctx context.Context, lease Lease, p Payment, g Gateway, a Attempt) (ChargeResult, error) {
+	// Um worker que ficou congelado não pode cobrar depois de perder a posse: o
+	// próximo conta com isso para decidir quando reenviar.
+	if ctx.Err() != nil || !s.clock().Before(lease.Until) {
+		return ChargeResult{}, fmt.Errorf("cobrança %s não enviada: %w", a.ID, ErrLeaseLost)
+	}
+	result := g.Charge(ctx, ChargeRequest{AttemptID: a.ID, Amount: p.Amount, Currency: p.Currency, CardToken: p.CardToken})
 	s.logResult(ctx, "cobrança enviada", p.ID, a, result)
-	return result
+	return result, nil
 }
 
 // conclude traduz o resultado em estado e grava.
 func (s *Processor) conclude(ctx context.Context, lease Lease, p Payment, a Attempt, result ChargeResult) error {
-	recheckAt := s.recheckAt(a)
-	p.NextActionAt = time.Time{}
+	p.Status, p.NextActionAt = StatusUnknown, time.Time{}
 	switch result.Outcome {
 	case OutcomeApproved:
-		p.Status, a.Status = StatusCaptured, AttemptCaptured
-	case OutcomeDeclined:
-		p.Status, a.Status = StatusDeclined, AttemptDeclined
-	case OutcomeNotProcessed:
-		// Não houve cobrança e não há outro gateway para tentar.
-		p.Status, a.Status = StatusDeclined, AttemptFailed
+		p.Status = StatusCaptured
+	case OutcomeDeclined, OutcomeNotProcessed: // e não há outro gateway a tentar
+		p.Status = StatusDeclined
 	case OutcomePending:
-		p.Status, a.Status, p.NextActionAt = StatusProcessing, AttemptPending, recheckAt
+		p.Status, p.NextActionAt = StatusProcessing, s.recheckAt(a)
 	default:
-		p.Status, a.Status, p.NextActionAt = StatusUnknown, AttemptUnknown, recheckAt
+		p.NextActionAt = s.recheckAt(a)
 	}
-	a.DeclineCode = result.DeclineCode
-	if result.Reference != "" {
-		a.ProviderReference = result.Reference
-	}
+	a = a.with(result)
 	if err := s.repo.SaveOutcome(ctx, lease, p, a); err != nil {
 		return err
 	}
@@ -176,6 +211,28 @@ func (s *Processor) logResult(ctx context.Context, msg, paymentID string, a Atte
 		return
 	}
 	s.log.InfoContext(ctx, msg, attrs...)
+}
+
+// with aplica à tentativa o que se descobriu sobre ela.
+func (a Attempt) with(r ChargeResult) Attempt {
+	switch r.Outcome {
+	case OutcomeApproved:
+		a.Status = AttemptCaptured
+	case OutcomeDeclined:
+		a.Status = AttemptDeclined
+	case OutcomeNotProcessed:
+		a.Status = AttemptFailed
+	case OutcomePending:
+		a.Status = AttemptPending
+	default:
+		a.Status = AttemptUnknown
+	}
+	a.DeclineCode = r.DeclineCode
+	if r.Reference != "" {
+		a.ProviderReference = r.Reference
+	}
+	a.Accepted = a.Accepted || r.Accepted || r.Reference != ""
+	return a
 }
 
 func (s *Processor) clock() time.Time { return s.now().UTC().Truncate(time.Millisecond) }

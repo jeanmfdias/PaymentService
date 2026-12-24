@@ -66,6 +66,7 @@ type attemptItem struct {
 	ProviderReference string `dynamodbav:",omitempty"`
 	CreatedAt         string
 	SentAt            string `dynamodbav:",omitempty"`
+	Accepted          bool   `dynamodbav:",omitempty"`
 }
 
 type idempotencyItem struct {
@@ -196,7 +197,7 @@ func (r *Payments) Get(ctx context.Context, id string) (payment.Payment, error) 
 			}
 			attempts = append(attempts, payment.Attempt{ID: a.ID, Number: len(attempts) + 1, Gateway: a.Gateway,
 				Status: payment.AttemptStatus(a.Status), DeclineCode: a.DeclineCode,
-				ProviderReference: a.ProviderReference, CreatedAt: createdAt, SentAt: sentAt})
+				ProviderReference: a.ProviderReference, CreatedAt: createdAt, SentAt: sentAt, Accepted: a.Accepted || a.ProviderReference != ""})
 		}
 	}
 	if !found {

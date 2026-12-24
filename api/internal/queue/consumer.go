@@ -13,7 +13,7 @@ import (
 
 const (
 	// Curto porque o encerramento espera a busca em andamento: somado ao tempo
-	// de um processamento, precisa caber no stop_grace_period do worker (30 s).
+	// de um processamento, precisa caber no stop_grace_period do worker (45 s).
 	receiveWaitSeconds = 5
 	receiveTimeout     = 8 * time.Second
 )
