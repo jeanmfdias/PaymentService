@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -34,15 +35,22 @@ type Repository interface {
 	Create(ctx context.Context, p Payment, rec idempotency.Record) (idempotency.Record, error)
 	// Get devolve ErrNotFound se o pagamento não existir.
 	Get(ctx context.Context, id string) (Payment, error)
+	// ListDue devolve candidatos vencidos até until. Pode estar atrasada.
+	ListDue(ctx context.Context, until time.Time) ([]Due, error)
+	// PostponeDue muda o vencimento para next só se ele ainda for d.At, e diz
+	// se conseguiu.
+	PostponeDue(ctx context.Context, d Due, next time.Time) (bool, error)
 }
 
 type Service struct {
-	repo Repository
-	now  func() time.Time
+	repo      Repository
+	publisher Publisher
+	log       *slog.Logger
+	now       func() time.Time
 }
 
-func NewService(repo Repository) *Service {
-	return &Service{repo: repo, now: time.Now}
+func NewService(repo Repository, publisher Publisher, log *slog.Logger) *Service {
+	return &Service{repo: repo, publisher: publisher, log: log, now: time.Now}
 }
 
 // CreateInput é o pedido de pagamento. As tags json entram no hash de
@@ -99,6 +107,7 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (Payme
 	if current.ResourceID != p.ID {
 		return s.repo.Get(ctx, current.ResourceID)
 	}
+	s.dispatch(ctx, p)
 	return p, nil
 }
 

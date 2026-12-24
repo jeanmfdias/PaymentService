@@ -1,11 +1,9 @@
 package infra
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -68,15 +66,7 @@ func TestEnsureTable(t *testing.T) {
 func TestEnsureQueues(t *testing.T) {
 	ctx, cfg := localstacktest.Config(t)
 	client := sqs.NewFromConfig(cfg)
-	prefix := fmt.Sprintf("teste-%d", time.Now().UnixNano())
-	queue, dlq := prefix+".fifo", prefix+"-dlq.fifo"
-	t.Cleanup(func() {
-		for _, name := range []string{queue, dlq} {
-			if out, err := client.GetQueueUrl(context.Background(), &sqs.GetQueueUrlInput{QueueName: aws.String(name)}); err == nil {
-				_, _ = client.DeleteQueue(context.Background(), &sqs.DeleteQueueInput{QueueUrl: out.QueueUrl})
-			}
-		}
-	})
+	queue, dlq := localstacktest.QueueNames(t, client)
 
 	concurrently(t, func() error { _, err := EnsureQueues(ctx, client, queue, dlq); return err })
 	queueURL, err := EnsureQueues(ctx, client, queue, dlq)

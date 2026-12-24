@@ -22,6 +22,10 @@ import (
 
 const validBody = `{"amount":1050,"currency":"USD","cardToken":"tok_ok","customerRef":"cli_123"}`
 
+type nopPublisher struct{}
+
+func (nopPublisher) Publish(context.Context, payment.Due) error { return nil }
+
 // newAPI monta a API completa sobre o DynamoDB do LocalStack.
 func newAPI(t *testing.T) http.Handler {
 	t.Helper()
@@ -31,7 +35,7 @@ func newAPI(t *testing.T) http.Handler {
 	if err := infra.EnsureTable(ctx, db, table); err != nil {
 		t.Fatal(err)
 	}
-	return NewRouter(slog.New(slog.DiscardHandler), payment.NewService(repository.NewPayments(db, table)))
+	return NewRouter(slog.New(slog.DiscardHandler), payment.NewService(repository.NewPayments(db, table), nopPublisher{}, slog.New(slog.DiscardHandler)))
 }
 
 func do(api http.Handler, method, path, key, body string) *httptest.ResponseRecorder {
@@ -123,7 +127,7 @@ func TestGetUnknownPayment(t *testing.T) {
 
 // O serviço tem repositório nil: um pedido inválido que passasse daria panic.
 func TestCreateRejectsBadRequests(t *testing.T) {
-	api := NewRouter(slog.New(slog.DiscardHandler), payment.NewService(nil))
+	api := NewRouter(slog.New(slog.DiscardHandler), payment.NewService(nil, nil, nil))
 	cases := map[string]struct{ key, body string }{
 		"sem Idempotency-Key": {"", validBody},
 		"corpo vazio":         {"k", ""},

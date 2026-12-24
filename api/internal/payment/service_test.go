@@ -30,7 +30,7 @@ func TestCreateRejectsInvalidRequest(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			in := valid
 			tc.change(&in)
-			if _, err := NewService(nil).Create(context.Background(), tc.key, in); !errors.Is(err, tc.want) {
+			if _, err := NewService(nil, nil, nil).Create(context.Background(), tc.key, in); !errors.Is(err, tc.want) {
 				t.Fatalf("erro = %v, esperava %v", err, tc.want)
 			}
 		})

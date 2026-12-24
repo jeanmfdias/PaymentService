@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sync"
 	"testing"
@@ -34,6 +35,10 @@ func setup(t *testing.T) (context.Context, *Payments) {
 	return ctx, NewPayments(db, table)
 }
 
+type nopPublisher struct{}
+
+func (nopPublisher) Publish(context.Context, payment.Due) error { return nil }
+
 type result struct {
 	payment payment.Payment
 	err     error
@@ -50,7 +55,7 @@ func createTogether(ctx context.Context, repo *Payments, key string, in func(i i
 		go func() {
 			defer wg.Done()
 			<-start
-			p, err := payment.NewService(repo).Create(ctx, key, in(i))
+			p, err := payment.NewService(repo, nopPublisher{}, slog.New(slog.DiscardHandler)).Create(ctx, key, in(i))
 			results[i] = result{p, err}
 		}()
 	}
@@ -115,7 +120,7 @@ func TestSimultaneousSameKeyDifferentBodies(t *testing.T) {
 
 func TestIdempotencyKeyReplay(t *testing.T) {
 	ctx, repo := setup(t)
-	svc := payment.NewService(repo)
+	svc := payment.NewService(repo, nopPublisher{}, slog.New(slog.DiscardHandler))
 	created, err := svc.Create(ctx, "k", input)
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +161,7 @@ func TestIdempotencyKeyReplay(t *testing.T) {
 // processo morrer antes de publicar na fila.
 func TestCreatedPaymentIsDue(t *testing.T) {
 	ctx, repo := setup(t)
-	p, err := payment.NewService(repo).Create(ctx, "k", input)
+	p, err := payment.NewService(repo, nopPublisher{}, slog.New(slog.DiscardHandler)).Create(ctx, "k", input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +194,7 @@ func TestGet(t *testing.T) {
 		t.Fatalf("erro = %v, esperava ErrNotFound", err)
 	}
 
-	p, err := payment.NewService(repo).Create(ctx, "k", input)
+	p, err := payment.NewService(repo, nopPublisher{}, slog.New(slog.DiscardHandler)).Create(ctx, "k", input)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ Uma única tabela, `payments`, com chave `PK` + `SK` e cobrança por requisiçã
 | `DuePK` | `DUE#<0 a 7>`, calculado do id do pagamento |
 | `DueSK` | momento em que o pagamento passa a ser considerado parado: 30 segundos após a criação |
 
-O índice permite achar, sem `Scan`, os pagamentos gravados que não chegaram à fila. Ele é esparso: só contém itens com `DuePK` e `DueSK`. As 8 partições evitam concentrar todas as criações em uma só, e em troca a busca precisa de 8 consultas. Ele projeta apenas as chaves. O processo que o consulta e republica na fila ainda não existe.
+O índice permite achar, sem `Scan`, os pagamentos gravados que não chegaram à fila. Ele é esparso: só contém itens com `DuePK` e `DueSK`. As 8 partições evitam concentrar todas as criações em uma só, e em troca a busca precisa de 8 consultas. Ele projeta apenas as chaves. A cada 10 segundos, o serviço consulta o índice, adia `DueSK` em 2 minutos e republica o pagamento na fila.
 
 ### Consultas
 
@@ -35,7 +35,7 @@ O índice permite achar, sem `Scan`, os pagamentos gravados que não chegaram à
 | --- | --- | --- | --- |
 | Pagamento com as tentativas | `GET /v1/payments/{id}` e repetição do `POST` | `Query` em `PK = PAY#<id>` | Forte |
 | Dono de uma `Idempotency-Key` | `POST /v1/payments`, quando a chave já existe | `GetItem` em `IDEM#<escopo>#<chave>` | Forte |
-| Pagamentos parados | Republicação na fila (a implementar) | `Query` no `due-index`, por partição, com `DueSK <= agora` | Eventual |
+| Pagamentos parados | Republicação na fila | `Query` no `due-index`, por partição, com `DueSK <= agora` | Eventual |
 
 ### Escrita condicional e transação
 
@@ -45,6 +45,8 @@ O `POST /v1/payments` usa `TransactWriteItems` para gravar a chave de idempotên
 - **Por que condição:** entre chamadas simultâneas com a mesma chave, só uma grava. As outras leem o registro vencedor: com o mesmo hash, recebem o mesmo pagamento, no estado atual; com outro, `409`.
 - **Conflito entre transações:** é repetido até 10 vezes, com espera crescente.
 
+A republicação usa `UpdateItem` para adiar `DueSK`, só se ele ainda tiver o valor lido no índice. Assim, entre várias réplicas, só uma republica. O adiamento vem antes da publicação: se o processo morrer entre os dois, o pagamento vence de novo.
+
 ### Onde a leitura pode estar desatualizada
 
-Só no `due-index`, porque índices globais não aceitam leitura forte. Um pagamento pode aparecer com atraso ou continuar listado depois de resolvido. Por isso o índice só aponta candidatos, e o estado real deve ser lido na tabela antes de qualquer ação.
+Só no `due-index`, porque índices globais não aceitam leitura forte. Um pagamento pode aparecer com atraso ou continuar listado depois de resolvido. Por isso o índice só aponta candidatos, e a escrita condicional na tabela confirma cada um antes de republicar.

@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	metaSK = "META"
+	metaSK        = "META"
+	paymentPrefix = "PAY#"
 
 	// DueShards divide os pendentes em partições do índice, para que todas as
 	// criações não caiam em uma só.
@@ -78,7 +79,7 @@ type idempotencyItem struct {
 	CreatedAt   string
 }
 
-func paymentPK(id string) string { return "PAY#" + id }
+func paymentPK(id string) string { return paymentPrefix + id }
 
 // attemptSK usa zeros à esquerda para a Query devolver as tentativas em ordem.
 func attemptSK(n int) string { return fmt.Sprintf("ATT#%04d", n) }
@@ -88,8 +89,10 @@ func idempotencyPK(scope, key string) string { return "IDEM#" + scope + "#" + ke
 func duePK(id string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(id))
-	return fmt.Sprintf("DUE#%d", h.Sum32()%DueShards)
+	return dueShardPK(int(h.Sum32() % DueShards))
 }
+
+func dueShardPK(shard int) string { return fmt.Sprintf("DUE#%d", shard) }
 
 // Create usa uma transação porque os dois itens só fazem sentido juntos: chave
 // sem pagamento prenderia o cliente, e pagamento sem chave permitiria outro.
