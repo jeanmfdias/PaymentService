@@ -10,3 +10,9 @@ Arquivo do [Desafio](DESAFIO.md)
 [Decisões](DECISOES.md) a respeito da Parte 1 à 4
 
 [Análise](legado/ANALISE.md) da Parte 5
+
+## Como executar
+
+`docker compose up --build`
+
+Rodar os testes `docker compose run --rm --build testes`

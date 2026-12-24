@@ -46,6 +46,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    # Maior que os 10 s que a API espera pelas requisições em andamento.
+    stop_grace_period: 15s
 
   # Cobra os pagamentos. Para rodar dois: docker compose up --scale worker=2
   worker:

@@ -99,7 +99,7 @@ O estorno segue o mesmo caminho, na mesma fila, e termina em `SUCCEEDED` ou `FAI
 - **Tempos:** cada chamada ao gateway expira em 5 s, um processamento em 30 s, a posse em 40 s e a mensagem volta à fila em 60 s. Essa ordem garante que a posse vença antes de a mensagem voltar.
 - **Nova consulta:** o intervalo começa em 10 segundos e dobra até 10 minutos.
 - **Falha:** depois de 5 entregas sem sucesso, a mensagem vai para a DLQ, onde fica 14 dias. O pagamento não se perde, porque o sweeper continua a republicá-lo.
-- **Encerramento:** com `SIGTERM`, o worker para de buscar mensagens e conclui o que começou. O compose espera até 45 segundos.
+- **Encerramento:** com `SIGTERM`, o worker para de buscar mensagens e conclui o que começou. O compose espera até 45 segundos. A API para de aceitar conexões e espera até 10 segundos pelas requisições em andamento, e o compose, até 15.
 
 ## Organização do código
 
