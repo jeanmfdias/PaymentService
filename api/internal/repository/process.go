@@ -47,19 +47,39 @@ func (r *Payments) StartAttempt(ctx context.Context, lease payment.Lease, a paym
 	item, err := attributevalue.MarshalMap(attemptItem{
 		PK: paymentPK(lease.PaymentID), SK: attemptSK(a.Number), ID: a.ID, Gateway: a.Gateway,
 		Status: string(a.Status), CreatedAt: formatTime(a.CreatedAt),
+		SentAt: formatTime(a.SentAt),
 	})
 	if err != nil {
 		return fmt.Errorf("montar tentativa %s: %w", a.ID, err)
 	}
 	err = r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
-		{ConditionCheck: &types.ConditionCheck{
-			TableName: &r.table, Key: itemKey(paymentPK(lease.PaymentID), metaSK),
-			ConditionExpression:       aws.String("LeaseToken = :token"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{":token": str(lease.Token)},
-		}},
+		r.ownedBy(lease),
 		{Put: &types.Put{TableName: &r.table, Item: item, ConditionExpression: aws.String("attribute_not_exists(PK)")}},
 	}})
 	return leaseError(err, "gravar tentativa "+a.ID)
+}
+
+// RecordResend também exige a posse: quem a perdeu não reenvia.
+func (r *Payments) RecordResend(ctx context.Context, lease payment.Lease, a payment.Attempt) error {
+	err := r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		r.ownedBy(lease),
+		{Update: &types.Update{
+			TableName: &r.table, Key: itemKey(paymentPK(lease.PaymentID), attemptSK(a.Number)),
+			UpdateExpression:          aws.String("SET SentAt = :sent"),
+			ConditionExpression:       aws.String("attribute_exists(PK)"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":sent": str(formatTime(a.SentAt))},
+		}},
+	}})
+	return leaseError(err, "registrar reenvio de "+a.ID)
+}
+
+// ownedBy cancela a transação se a posse não for mais de lease.
+func (r *Payments) ownedBy(lease payment.Lease) types.TransactWriteItem {
+	return types.TransactWriteItem{ConditionCheck: &types.ConditionCheck{
+		TableName: &r.table, Key: itemKey(paymentPK(lease.PaymentID), metaSK),
+		ConditionExpression:       aws.String("LeaseToken = :token"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":token": str(lease.Token)},
+	}}
 }
 
 // SaveOutcome usa transação para que pagamento e tentativa nunca se contradigam.

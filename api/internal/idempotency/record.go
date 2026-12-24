@@ -13,7 +13,7 @@ import (
 const maxKeyLength = 255
 
 var (
-	ErrInvalidKey = errors.New("Idempotency-Key é obrigatória e aceita até 255 caracteres")
+	ErrInvalidKey = errors.New("Idempotency-Key é obrigatória e aceita até 255 caracteres ASCII imprimíveis")
 	// ErrKeyReused indica a mesma chave com outro corpo.
 	ErrKeyReused = errors.New("Idempotency-Key já usada com outro corpo")
 )
@@ -31,7 +31,7 @@ type Record struct {
 // NewRecord calcula o hash sobre os campos já decodificados, e não sobre os
 // bytes recebidos: espaços e ordem dos campos no JSON não mudam o pedido.
 func NewRecord(scope, key, resourceID string, request any, now time.Time) (Record, error) {
-	if key == "" || len(key) > maxKeyLength {
+	if !validKey(key) {
 		return Record{}, ErrInvalidKey
 	}
 	body, err := json.Marshal(request)
@@ -40,4 +40,18 @@ func NewRecord(scope, key, resourceID string, request any, now time.Time) (Recor
 	}
 	sum := sha256.Sum256(body)
 	return Record{Scope: scope, Key: key, RequestHash: hex.EncodeToString(sum[:]), ResourceID: resourceID, CreatedAt: now}, nil
+}
+
+// validKey só aceita ASCII imprimível. O DynamoDB guarda texto em UTF-8, e bytes
+// inválidos virariam todos o mesmo caractere: chaves diferentes se confundiriam.
+func validKey(key string) bool {
+	if key == "" || len(key) > maxKeyLength {
+		return false
+	}
+	for i := range len(key) {
+		if key[i] < ' ' || key[i] > '~' {
+			return false
+		}
+	}
+	return true
 }

@@ -68,9 +68,9 @@ func (in CreateInput) validate() error {
 		return fmt.Errorf("%w: amount deve estar entre 1 e %d", ErrInvalid, int64(maxAmount))
 	case !currencies[in.Currency]:
 		return fmt.Errorf("%w: currency não suportada", ErrInvalid)
-	case in.CardToken == "" || len(in.CardToken) > maxFieldLength:
+	case strings.TrimSpace(in.CardToken) == "" || len(in.CardToken) > maxFieldLength:
 		return fmt.Errorf("%w: cardToken é obrigatório e aceita até %d caracteres", ErrInvalid, maxFieldLength)
-	case in.CustomerRef == "" || len(in.CustomerRef) > maxFieldLength:
+	case strings.TrimSpace(in.CustomerRef) == "" || len(in.CustomerRef) > maxFieldLength:
 		return fmt.Errorf("%w: customerRef é obrigatório e aceita até %d caracteres", ErrInvalid, maxFieldLength)
 	}
 	return nil

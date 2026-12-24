@@ -137,6 +137,14 @@ func TestCreateRejectsBadRequests(t *testing.T) {
 		"amount texto":        {"k", strings.Replace(validBody, "1050", `"1050"`, 1)},
 		"amount zero":         {"k", strings.Replace(validBody, "1050", "0", 1)},
 		"campo desconhecido":  {"k", strings.Replace(validBody, `{`, `{"ammount":1,`, 1)},
+		"campo repetido":      {"k", strings.Replace(validBody, `{`, `{"amount":7,`, 1)},
+		"repetido em caixa":   {"k", strings.Replace(validBody, `}`, `,"AMOUNT":7}`, 1)},
+		"texto fora de UTF-8": {"k", strings.Replace(validBody, "cli_123", "cli_\xe9", 1)},
+		"substituto isolado":  {"k", strings.Replace(validBody, "cli_123", `cli_\ud800`, 1)},
+		"substituto trocado":  {"k", strings.Replace(validBody, "cli_123", `cli_\udc00\ud800`, 1)},
+		"substituto e letra":  {"k", strings.Replace(validBody, "cli_123", `cli_\ud83dA`, 1)},
+		"chave em latin-1":    {"jos\xe9", validBody},
+		"cardToken em branco": {"k", strings.Replace(validBody, "tok_ok", "  ", 1)},
 		"moeda não suportada": {"k", strings.Replace(validBody, "USD", "JPY", 1)},
 		"corpo grande demais": {"k", strings.Replace(validBody, "cli_123", strings.Repeat("x", maxBodyBytes), 1)},
 	}
@@ -185,5 +193,15 @@ func TestInternalErrorIsHiddenAndLogged(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "detalhe interno") || strings.Contains(logs.String(), "tok_ok") {
 		t.Fatalf("log deveria ter o erro e não ter o cartão: %s", logs.String())
+	}
+}
+
+// Escapes válidos não podem ser confundidos com os malformados.
+func TestCreateAcceptsValidEscapes(t *testing.T) {
+	api := NewRouter(slog.New(slog.DiscardHandler), stubService{payment: payment.Payment{ID: "pay_1", Status: payment.StatusProcessing}})
+	for _, ref := range []string{"José 😀", `\ud83d\ude00`, `Jos\u00e9`, `\\ud800`, `\"\u005c`} {
+		if rec := do(api, "POST", "/v1/payments", "k", strings.Replace(validBody, "cli_123", ref, 1)); rec.Code != http.StatusAccepted {
+			t.Errorf("customerRef %s = %d %s, esperava 202", ref, rec.Code, rec.Body)
+		}
 	}
 }

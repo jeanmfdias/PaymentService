@@ -19,6 +19,10 @@ const (
 
 	minRecheckDelay = 10 * time.Second
 	maxRecheckDelay = 10 * time.Minute
+
+	// settleTime é quanto um envio sem resposta ainda pode virar cobrança no
+	// gateway. É uma suposição folgada: nossas chamadas desistem em 5 s.
+	settleTime = 2 * time.Minute
 )
 
 // ErrLeaseLost indica que outro worker assumiu o pagamento.
@@ -41,6 +45,8 @@ type ProcessRepository interface {
 	Claim(ctx context.Context, lease Lease, now time.Time) (bool, error)
 	Get(ctx context.Context, id string) (Payment, error)
 	StartAttempt(ctx context.Context, lease Lease, a Attempt) error
+	// RecordResend grava a.SentAt antes de um reenvio.
+	RecordResend(ctx context.Context, lease Lease, a Attempt) error
 	// SaveOutcome grava juntos o pagamento e a tentativa, e encerra a posse.
 	SaveOutcome(ctx context.Context, lease Lease, p Payment, a Attempt) error
 }
@@ -98,9 +104,25 @@ func (s *Processor) charge(ctx context.Context, lease Lease, p Payment) (Attempt
 	result := s.gateway.Lookup(ctx, a.ID)
 	s.logResult(ctx, "cobrança consultada", p.ID, a, result)
 	if result.Outcome == OutcomeNotFound {
-		// O pedido original ainda pode estar a caminho. É seguro reenviar porque
-		// o id é o mesmo, e o gateway cobra cada id uma vez.
-		result = s.send(ctx, p, a)
+		return s.resend(ctx, lease, p, a)
+	}
+	return a, result, nil
+}
+
+// resend repete uma cobrança que o gateway ainda não conhece. O envio anterior
+// pode estar a caminho, mas o id é o mesmo e o gateway cobra cada id uma vez.
+func (s *Processor) resend(ctx context.Context, lease Lease, p Payment, a Attempt) (Attempt, ChargeResult, error) {
+	previous := a.SentAt
+	a.SentAt = s.clock()
+	if err := s.repo.RecordResend(ctx, lease, a); err != nil {
+		return Attempt{}, ChargeResult{}, err
+	}
+	result := s.send(ctx, p, a)
+	// A garantia vale só para este envio. O anterior ainda pode cobrar, e com
+	// uma referência do gateway a cobrança já foi aceita.
+	accepted := a.ProviderReference != ""
+	if result.Outcome == OutcomeNotProcessed && (accepted || a.SentAt.Sub(previous) < settleTime) {
+		result.Outcome = OutcomeUnknown
 	}
 	return a, result, nil
 }
@@ -163,6 +185,6 @@ func (s *Processor) clock() time.Time { return s.now().UTC().Truncate(time.Milli
 func newAttempt(paymentID string, number int, gateway string, now time.Time) Attempt {
 	return Attempt{
 		ID:     fmt.Sprintf("att_%s_%d", strings.TrimPrefix(paymentID, idPrefix), number),
-		Number: number, Gateway: gateway, Status: AttemptSending, CreatedAt: now,
+		Number: number, Gateway: gateway, Status: AttemptSending, CreatedAt: now, SentAt: now,
 	}
 }

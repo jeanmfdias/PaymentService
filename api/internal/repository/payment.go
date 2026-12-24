@@ -65,6 +65,7 @@ type attemptItem struct {
 	DeclineCode       string `dynamodbav:",omitempty"`
 	ProviderReference string `dynamodbav:",omitempty"`
 	CreatedAt         string
+	SentAt            string `dynamodbav:",omitempty"`
 }
 
 type idempotencyItem struct {
@@ -187,9 +188,15 @@ func (r *Payments) Get(ctx context.Context, id string) (payment.Payment, error) 
 			if err != nil {
 				return payment.Payment{}, fmt.Errorf("decodificar tentativa de %s: %w", id, err)
 			}
+			sentAt := createdAt // tentativas gravadas antes de SentAt existir
+			if a.SentAt != "" {
+				if sentAt, err = parseTime(a.SentAt); err != nil {
+					return payment.Payment{}, fmt.Errorf("decodificar tentativa de %s: %w", id, err)
+				}
+			}
 			attempts = append(attempts, payment.Attempt{ID: a.ID, Number: len(attempts) + 1, Gateway: a.Gateway,
 				Status: payment.AttemptStatus(a.Status), DeclineCode: a.DeclineCode,
-				ProviderReference: a.ProviderReference, CreatedAt: createdAt})
+				ProviderReference: a.ProviderReference, CreatedAt: createdAt, SentAt: sentAt})
 		}
 	}
 	if !found {

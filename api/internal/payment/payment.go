@@ -59,4 +59,5 @@ type Attempt struct {
 	DeclineCode       string
 	ProviderReference string
 	CreatedAt         time.Time
+	SentAt            time.Time // último envio ao gateway
 }

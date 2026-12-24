@@ -71,6 +71,10 @@ func (a *Atlas) Charge(ctx context.Context, in payment.ChargeRequest) payment.Ch
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", in.AttemptID)
+	// Com essa chave, o net/http reenviaria sozinho se a conexão caísse, e um 503
+	// no reenvio pareceria garantir que nada foi cobrado. Sem GetBody ele não
+	// consegue repetir: só o Processor reenvia, depois de consultar.
+	req.GetBody = nil
 
 	var charge atlasCharge
 	status, err := a.do(req, &charge)

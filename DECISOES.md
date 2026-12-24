@@ -1,6 +1,6 @@
 ## AI
 
-Uso de AI com Claude para planejamento, desenvolvimento e principalemente suite de teste e testes de QA
+Uso de AI com Claude para planejamento, desenvolvimento e principalmente suite de teste e testes de QA. A cada etapa finalizada o agente de QA entrou em ação validando os resultados
 
 ## Fluxo da Aplicação
 
@@ -8,6 +8,13 @@ Uso de AI com Claude para planejamento, desenvolvimento e principalemente suite 
 2. Após é publicado no SQS
 3. Para cobrir essa transação, adicionei um *sweeper* que monitora se os pagamentos criados no DynamoDB foram enviados para o SQS, ele atua como garantia, caso o POST do pagamento salvar no DynamoDB e não publicar no SQS
 4. Worker Consumer pega a mensagem no SQS e processa no Gateway
+
+## Validação do pedido
+
+Estes pedidos recebem `400` e nada é gravado:
+
+- **`Idempotency-Key` fora do ASCII imprimível ou com mais de 255 caracteres:** bytes inválidos em UTF-8 viram todos o mesmo caractere ao serem gravados, e chaves diferentes se confundiriam. Em troca, chaves com acento não são aceitas.
+- **Campo desconhecido ou repetido no JSON:** um nome digitado errado seria ignorado, e em `amount` seguido de `AMOUNT` valeria o último, em silêncio. Em troca, o cliente não pode mandar campos extras.
 
 ## Modelo de dados no DynamoDB
 
@@ -18,7 +25,7 @@ Uma única tabela, `payments`, com chave `PK` + `SK` e cobrança por requisiçã
 | Item | `PK` | `SK` | Atributos |
 | --- | --- | --- | --- |
 | Pagamento | `PAY#<id>` | `META` | `ID`, `Status`, `Amount`, `Currency`, `CardToken`, `CustomerRef`, `RefundedAmount`, `CreatedAt`, `DuePK`, `DueSK`, `LeaseToken`, `LeaseUntil` |
-| Tentativa | `PAY#<id>` | `ATT#<n>`, com 4 dígitos | `ID`, `Gateway`, `Status`, `DeclineCode`, `ProviderReference`, `CreatedAt` |
+| Tentativa | `PAY#<id>` | `ATT#<n>`, com 4 dígitos | `ID`, `Gateway`, `Status`, `DeclineCode`, `ProviderReference`, `CreatedAt`, `SentAt` |
 | Idempotência | `IDEM#<escopo>#<chave>` | `META` | `Scope`, `Key`, `RequestHash`, `ResourceID`, `CreatedAt` |
 
 - Valores são inteiros em centavos. Datas são texto em UTC com largura fixa, para que a ordem alfabética seja a ordem do tempo.
@@ -59,6 +66,10 @@ O worker faz três escritas por cobrança:
 1. **Posse:** `UpdateItem` grava `LeaseToken` e `LeaseUntil` (30 segundos), só se o pagamento estiver pendente e sem dono. Evita trabalho repetido.
 2. **Tentativa:** uma transação a grava como `SENDING` antes de chamar o gateway, só se a posse ainda for do worker. Se ele morrer depois disso, o próximo consulta o gateway antes de cobrar.
 3. **Resultado:** uma transação atualiza pagamento e tentativa juntos, também só com a posse. No estado final, remove `DuePK` e `DueSK`, e o pagamento sai do índice.
+
+Antes de reenviar uma cobrança sem resposta, uma transação grava `SentAt`. Se o reenvio for recusado como "não processado", o pagamento continua `UNKNOWN` até passarem 2 minutos entre um envio e o seguinte, porque o envio anterior ainda pode virar cobrança. O prazo é uma suposição: o contrato do gateway não informa esse limite.
+
+A exceção é a cobrança que o gateway já aceitou, ou seja, que tem `ProviderReference`: um "não processado" nunca a encerra, por mais tempo que passe. Em troca, ela pode ficar em `UNKNOWN` sem fim se o gateway deixar de reconhecê-la, e alguém precisará investigar.
 
 A posse sozinha não impede a cobrança dupla, porque pode vencer com um worker congelado. Quem impede é o id fixo da tentativa, que o Atlas cobra uma única vez.
 

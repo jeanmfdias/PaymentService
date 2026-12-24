@@ -24,6 +24,13 @@ func TestCreateRejectsInvalidRequest(t *testing.T) {
 		"sem cartão":         {"k", func(in *CreateInput) { in.CardToken = "" }, ErrInvalid},
 		"sem cliente":        {"k", func(in *CreateInput) { in.CustomerRef = "" }, ErrInvalid},
 		"sem chave":          {"", func(*CreateInput) {}, idempotency.ErrInvalidKey},
+		"cartão em branco":   {"k", func(in *CreateInput) { in.CardToken = " \t" }, ErrInvalid},
+		"cliente em branco":  {"k", func(in *CreateInput) { in.CustomerRef = "  " }, ErrInvalid},
+		// Bytes assim viram todos o mesmo caractere no DynamoDB, e chaves
+		// diferentes passariam a ser uma só.
+		"chave em latin-1":   {"jos\xe9", func(*CreateInput) {}, idempotency.ErrInvalidKey},
+		"chave com acento":   {"josé", func(*CreateInput) {}, idempotency.ErrInvalidKey},
+		"chave com controle": {"k\x01", func(*CreateInput) {}, idempotency.ErrInvalidKey},
 		"chave longa demais": {strings.Repeat("k", 256), func(*CreateInput) {}, idempotency.ErrInvalidKey},
 	}
 	for name, tc := range cases {

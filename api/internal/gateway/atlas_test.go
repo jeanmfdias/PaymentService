@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,4 +108,42 @@ func TestAtlasRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 	check(t, NewAtlas(srv.URL, "chave", time.Second).Charge(context.Background(), charge), payment.OutcomeApproved, "", "at_1")
+}
+
+// O net/http repete sozinho um POST com Idempotency-Key se uma conexão
+// reaproveitada cair. A recusa da repetição esconderia que o primeiro envio pode
+// ter cobrado.
+func TestAtlasChargeIsSentOnlyOnce(t *testing.T) {
+	for name, reset := range map[string]bool{"conexão fechada": false, "conexão resetada": true} {
+		t.Run(name, func(t *testing.T) {
+			var posts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				switch posts.Add(1) {
+				case 1: // deixa uma conexão aberta para a próxima cobrança
+					fmt.Fprint(w, `{"id":"at_1","status":"succeeded"}`)
+				case 2: // cobra e cai antes de responder
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if reset {
+						_ = conn.(*net.TCPConn).SetLinger(0)
+					}
+					_ = conn.Close()
+				default:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			defer srv.Close()
+			atlas := NewAtlas(srv.URL, "chave", time.Second)
+			check(t, atlas.Charge(context.Background(), charge), payment.OutcomeApproved, "", "at_1")
+
+			got := atlas.Charge(context.Background(), charge)
+			if n := posts.Load(); n != 2 || got.Outcome != payment.OutcomeUnknown {
+				t.Fatalf("resultado = %s com %d envios nesta cobrança, esperava UNKNOWN com 1", got.Outcome, n-1)
+			}
+		})
+	}
 }
