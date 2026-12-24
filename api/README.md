@@ -69,6 +69,7 @@ Os erros têm sempre o formato `{"error": {"code": "...", "message": "..."}}`:
 | `ATLAS_URL`, `ATLAS_KEY`, `BOREAL_URL`, `BOREAL_KEY` | worker | nenhum: sem eles o worker não sobe |
 | `WORKER_CONCURRENCY` | worker | `20` trabalhos ao mesmo tempo |
 | `ATLAS_WEBHOOK_SECRET`, `BOREAL_WEBHOOK_SECRET` | API | nenhum: sem eles a API não sobe |
+| `LOG_FILE` | os dois | vazio: só a saída padrão |
 | `RUN_RENEWALS_ENABLED` | API | `false`. O [compose.yaml](../compose.yaml) local liga. |
 
 O endereço e as credenciais da AWS vêm das variáveis padrão do SDK, como `AWS_ENDPOINT_URL`. Os valores locais estão no [compose.yaml](../compose.yaml).
@@ -115,6 +116,7 @@ O estorno segue o mesmo caminho, na mesma fila, e termina em `SUCCEEDED` ou `FAI
 | `internal/repository` | Leituras e escritas no DynamoDB |
 | `internal/queue`, `internal/worker` | SQS e laço de consumo, sem regra de negócio |
 | `internal/httpapi` | Rotas, leitura do JSON e tradução de erros |
+| `internal/logging` | Destino dos logs |
 | `internal/infra`, `internal/config` | Criação da tabela e das filas, e variáveis de ambiente |
 
 Os testes ficam ao lado do código. Os de concorrência rodam contra o DynamoDB do LocalStack, e os da cascata usam o simulador.
@@ -300,11 +302,13 @@ Só no `due-index`, que é um índice global e não aceita leitura forte. Por is
 
 ## Logs
 
-São em JSON, na saída padrão. Para seguir um pagamento ou uma assinatura, filtre pelo final do id, que também aparece no id do que nasceu dele. O rastro começa na API, com `pagamento criado` ou, na assinatura, `assinatura criada`.
+São em JSON, na saída padrão e, se `LOG_FILE` estiver definida, também em um arquivo. No compose, ficam em `tmp/api.log` e `tmp/worker.log`, na raiz do repositório, e continuam lá quando os contêineres são recriados. Para seguir um pagamento ou uma assinatura, filtre pelo final do id, que também aparece no id do que nasceu dele. O rastro começa na API, com `pagamento criado` ou, na assinatura, `assinatura criada`.
 
 ```bash
-docker compose logs api worker | grep <id sem o prefixo pay_>
+grep -h <id sem o prefixo pay_> tmp/*.log
 ```
+
+Os arquivos só crescem: não há rotação. Para esvaziar um deles, use `: > tmp/api.log`, sem parar o serviço. Se o arquivo não abrir, o serviço sobe assim mesmo e avisa na saída padrão.
 
 O `cardToken`, o `customerRef`, as chaves e os segredos não são gravados. Quatro erros pedem ação de uma pessoa:
 

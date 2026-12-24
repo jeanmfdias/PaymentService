@@ -44,3 +44,7 @@ A ordem de execução dos Gateway é definido a partir da variável de ambiente 
 ### Onde a leitura pode estar desatualizada
 
 Só no `due-index`, porque índices globais não aceitam leitura forte. Um pagamento pode aparecer com atraso ou continuar listado depois de resolvido. Por isso o índice só aponta candidatos, e a escrita condicional na tabela confirma cada um antes de republicar.
+
+## Logs
+
+Todo o log da aplicação em produção poderia ser enviado para algum serviço, p.e. Grafana, ou registrado em algum banco de dados, para esse projeto deixei em arquivo salvando na pasta `./tmp`

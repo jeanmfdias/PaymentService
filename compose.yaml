@@ -36,6 +36,8 @@ services:
       BOREAL_WEBHOOK_SECRET: boreal_whsec
       # Liga POST /internal/run-renewals. Só para testes: fora daqui, deixe desligada.
       RUN_RENEWALS_ENABLED: ${RUN_RENEWALS_ENABLED:-true}
+      LOG_FILE: /logs/api.log
+    volumes: ["./tmp:/logs"]
     depends_on:
       localstack: { condition: service_healthy }
       simulador: { condition: service_started }
@@ -52,6 +54,7 @@ services:
     environment:
       <<: *aws-env
       GATEWAY_ORDER: atlas,boreal # ordem da cascata
+      LOG_FILE: /logs/worker.log
       ATLAS_URL: http://simulador:9090
       ATLAS_KEY: atlas_test_key
       BOREAL_URL: http://simulador:9090
@@ -59,6 +62,7 @@ services:
     depends_on:
       localstack: { condition: service_healthy }
       simulador: { condition: service_started }
+    volumes: ["./tmp:/logs"]
     # Tempo para concluir uma cobrança em andamento antes de ser morto.
     stop_grace_period: 45s
 

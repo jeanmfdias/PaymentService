@@ -15,6 +15,7 @@ import (
 	"desafio/api/internal/config"
 	"desafio/api/internal/gateway"
 	"desafio/api/internal/infra"
+	"desafio/api/internal/logging"
 	"desafio/api/internal/payment"
 	"desafio/api/internal/queue"
 	"desafio/api/internal/refund"
@@ -27,7 +28,7 @@ import (
 const sweepInterval = 10 * time.Second
 
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	log := logging.New(os.Stdout, os.Getenv("LOG_FILE"))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, log); err != nil {
