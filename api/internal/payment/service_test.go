@@ -9,6 +9,18 @@ import (
 	"desafio/api/internal/idempotency"
 )
 
+// O limite é de caracteres, e não de bytes: um nome com acento usa mais bytes.
+func TestFieldLimitCountsCharacters(t *testing.T) {
+	in := CreateInput{Amount: 1, Currency: "USD", CardToken: "tok_ok", CustomerRef: strings.Repeat("ã", 255)}
+	if err := in.validate(); err != nil {
+		t.Errorf("255 caracteres com acento: %v", err)
+	}
+	in.CustomerRef += "ã"
+	if err := in.validate(); !errors.Is(err, ErrInvalid) {
+		t.Errorf("256 caracteres: erro = %v, esperava ErrInvalid", err)
+	}
+}
+
 // O repositório é nil de propósito: pedido inválido não pode chegar ao banco.
 func TestCreateRejectsInvalidRequest(t *testing.T) {
 	valid := CreateInput{Amount: 1050, Currency: "USD", CardToken: "tok_ok", CustomerRef: "cli_123"}

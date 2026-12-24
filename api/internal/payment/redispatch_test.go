@@ -20,6 +20,7 @@ import (
 	"desafio/api/internal/payment"
 	"desafio/api/internal/queue"
 	"desafio/api/internal/repository"
+	"desafio/api/internal/work"
 )
 
 var (
@@ -35,7 +36,7 @@ type recorder struct {
 	count map[string]int
 }
 
-func (r *recorder) Publish(_ context.Context, d payment.Due) error {
+func (r *recorder) Publish(_ context.Context, d work.Due) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.down {
@@ -44,7 +45,7 @@ func (r *recorder) Publish(_ context.Context, d payment.Due) error {
 	if r.count == nil {
 		r.count = map[string]int{}
 	}
-	r.count[d.PaymentID]++
+	r.count[d.ID]++
 	return nil
 }
 
@@ -68,7 +69,7 @@ func create(ctx context.Context, t *testing.T, svc *payment.Service, key string)
 	return p
 }
 
-func redispatch(ctx context.Context, t *testing.T, svc *payment.Service, now time.Time, want int) {
+func redispatch(ctx context.Context, t *testing.T, svc *work.Redispatcher, now time.Time, want int) {
 	t.Helper()
 	got, err := svc.RedispatchDue(ctx, now)
 	if err != nil {
@@ -96,17 +97,18 @@ func TestPaymentNotPublishedIsRecovered(t *testing.T) {
 	svc := payment.NewService(repo, pub, quiet)
 	p := create(ctx, t, svc, "k") // gravado, mas não publicado
 
+	sweeper := work.NewRedispatcher(repo, pub)
 	pub.down = false
-	redispatch(ctx, t, svc, p.NextActionAt.Add(-time.Millisecond), 0)
+	redispatch(ctx, t, sweeper, p.NextActionAt.Add(-time.Millisecond), 0)
 
 	// Morre de novo, agora entre adiar o vencimento e publicar.
 	pub.down = true
-	if _, err := svc.RedispatchDue(ctx, p.NextActionAt); err == nil {
+	if _, err := sweeper.RedispatchDue(ctx, p.NextActionAt); err == nil {
 		t.Fatal("a falha da fila deveria aparecer")
 	}
 	pub.down = false
-	redispatch(ctx, t, svc, p.NextActionAt, 0)
-	redispatch(ctx, t, svc, p.NextActionAt.Add(time.Hour), 1)
+	redispatch(ctx, t, sweeper, p.NextActionAt, 0)
+	redispatch(ctx, t, sweeper, p.NextActionAt.Add(time.Hour), 1)
 	if pub.count[p.ID] != 1 {
 		t.Fatalf("publicações = %v, esperava uma de %s", pub.count, p.ID)
 	}
@@ -129,7 +131,7 @@ func TestSimultaneousSweepersPublishOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			if _, err := payment.NewService(repo, pub, quiet).RedispatchDue(ctx, later); err != nil {
+			if _, err := work.NewRedispatcher(repo, pub).RedispatchDue(ctx, later); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -167,7 +169,7 @@ func TestRepublishedMessageReachesQueue(t *testing.T) {
 		if len(out.Messages) != 1 {
 			t.Fatalf("%d mensagens, esperava 1", len(out.Messages))
 		}
-		var msg queue.PaymentMessage
+		var msg queue.WorkMessage
 		if err := json.Unmarshal([]byte(aws.ToString(out.Messages[0].Body)), &msg); err != nil {
 			t.Fatal(err)
 		}
@@ -181,6 +183,6 @@ func TestRepublishedMessageReachesQueue(t *testing.T) {
 
 	p := create(ctx, t, svc, "k")
 	receive(p.ID)
-	redispatch(ctx, t, svc, p.NextActionAt, 1)
+	redispatch(ctx, t, work.NewRedispatcher(repo, queue.NewPublisher(client, url)), p.NextActionAt, 1)
 	receive(p.ID)
 }

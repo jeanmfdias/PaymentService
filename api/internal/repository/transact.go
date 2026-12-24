@@ -15,7 +15,7 @@ const maxTransactionTries = 10
 
 // transact repete a transação enquanto outra estiver gravando os mesmos itens.
 // O SDK não repete esse erro sozinho.
-func (r *Payments) transact(ctx context.Context, in *dynamodb.TransactWriteItemsInput) error {
+func (r *store) transact(ctx context.Context, in *dynamodb.TransactWriteItemsInput) error {
 	for try := 1; ; try++ {
 		_, err := r.db.TransactWriteItems(ctx, in)
 		if err == nil || !onlyConflict(err) || try == maxTransactionTries {

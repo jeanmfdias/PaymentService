@@ -18,10 +18,11 @@ const (
 	receiveTimeout     = 8 * time.Second
 )
 
-// Message é uma mensagem recebida. Receipt serve para apagá-la.
+// Message é uma mensagem recebida: o id de um pagamento ou estorno, e o Receipt,
+// que serve para apagá-la.
 type Message struct {
-	PaymentID string
-	Receipt   string
+	ID      string
+	Receipt string
 }
 
 type Consumer struct {
@@ -46,20 +47,20 @@ func (c *Consumer) Receive(ctx context.Context, limit int) ([]Message, error) {
 	}
 	messages := make([]Message, 0, len(out.Messages))
 	for _, m := range out.Messages {
-		var body PaymentMessage
-		if err := json.Unmarshal([]byte(aws.ToString(m.Body)), &body); err != nil || body.PaymentID == "" {
+		var body WorkMessage
+		if err := json.Unmarshal([]byte(aws.ToString(m.Body)), &body); err != nil || (body.PaymentID == "") == (body.RefundID == "") {
 			// Sem apagar: depois de algumas entregas a SQS a leva para a DLQ.
 			c.log.ErrorContext(ctx, "mensagem ilegível", "messageId", aws.ToString(m.MessageId))
 			continue
 		}
-		messages = append(messages, Message{PaymentID: body.PaymentID, Receipt: aws.ToString(m.ReceiptHandle)})
+		messages = append(messages, Message{ID: body.PaymentID + body.RefundID, Receipt: aws.ToString(m.ReceiptHandle)})
 	}
 	return messages, nil
 }
 
 func (c *Consumer) Delete(ctx context.Context, m Message) error {
 	if _, err := c.client.DeleteMessage(ctx, &sqs.DeleteMessageInput{QueueUrl: &c.url, ReceiptHandle: &m.Receipt}); err != nil {
-		return fmt.Errorf("apagar mensagem do pagamento %s: %w", m.PaymentID, err)
+		return fmt.Errorf("apagar mensagem de %s: %w", m.ID, err)
 	}
 	return nil
 }

@@ -14,6 +14,7 @@ import (
 	"desafio/api/internal/gateway"
 	"desafio/api/internal/payment"
 	"desafio/api/internal/repository"
+	"desafio/api/internal/work"
 )
 
 // Menor que os 5 s de produção, para os testes de timeout não demorarem.
@@ -158,7 +159,7 @@ type crashingRepository struct{ *repository.Payments }
 
 var errCrash = errors.New("processo morreu")
 
-func (crashingRepository) SaveOutcome(context.Context, payment.Lease, payment.Payment, payment.Attempt) error {
+func (crashingRepository) SaveOutcome(context.Context, work.Lease, payment.Payment, payment.Attempt) error {
 	return errCrash
 }
 
@@ -228,8 +229,8 @@ func TestFrozenWorkerDoesNotChargeAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(g.release)
-	if err := <-result; !errors.Is(err, payment.ErrLeaseLost) {
-		t.Fatalf("erro = %v, esperava ErrLeaseLost", err)
+	if err := <-result; err != nil {
+		t.Fatalf("erro = %v: não restava trabalho, a mensagem pode ser apagada", err)
 	}
 	expect(ctx, t, repo, p, payment.StatusCaptured, payment.AttemptCaptured, 1)
 }

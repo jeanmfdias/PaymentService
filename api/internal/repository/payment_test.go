@@ -18,9 +18,12 @@ import (
 	"desafio/api/internal/infra"
 	"desafio/api/internal/localstacktest"
 	"desafio/api/internal/payment"
+	"desafio/api/internal/work"
 )
 
 const simultaneous = 50
+
+var quiet = slog.New(slog.DiscardHandler)
 
 var input = payment.CreateInput{Amount: 1050, Currency: "USD", CardToken: "tok_ok", CustomerRef: "cli_123"}
 
@@ -37,7 +40,7 @@ func setup(t *testing.T) (context.Context, *Payments) {
 
 type nopPublisher struct{}
 
-func (nopPublisher) Publish(context.Context, payment.Due) error { return nil }
+func (nopPublisher) Publish(context.Context, work.Due) error { return nil }
 
 type result struct {
 	payment payment.Payment

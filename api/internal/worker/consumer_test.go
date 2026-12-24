@@ -21,7 +21,7 @@ type memoryQueue struct {
 func newQueue(ids ...string) *memoryQueue {
 	q := &memoryQueue{deleted: map[string]bool{}}
 	for _, id := range ids {
-		q.pending = append(q.pending, queue.Message{PaymentID: id})
+		q.pending = append(q.pending, queue.Message{ID: id})
 	}
 	return q
 }
@@ -41,7 +41,7 @@ func (q *memoryQueue) Receive(_ context.Context, limit int) ([]queue.Message, er
 func (q *memoryQueue) Delete(_ context.Context, m queue.Message) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.deleted[m.PaymentID] = true
+	q.deleted[m.ID] = true
 	return nil
 }
 

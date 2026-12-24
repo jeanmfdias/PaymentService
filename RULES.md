@@ -1,6 +1,6 @@
 # Regras
 
-- Siga as definições da Parte 1 do [README.md](README.md)
+- Siga as definições do [README.md](README.md)
 - Utilize sempre via docker
 - Crie o projeto dentro de `./api`
 - Para toda implementação de feature nova, deverá nascer com seu respectivo teste unitário/feature

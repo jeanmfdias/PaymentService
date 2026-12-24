@@ -3,7 +3,6 @@ package repository
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"time"
@@ -30,15 +29,18 @@ const (
 	timeLayout = "2006-01-02T15:04:05.000Z"
 )
 
-type Payments struct {
+// store é o acesso à tabela que pagamentos e estornos compartilham.
+type store struct {
 	db    *dynamodb.Client
 	table string
 }
 
+type Payments struct{ store }
+
 var _ payment.Repository = (*Payments)(nil)
 
 func NewPayments(db *dynamodb.Client, table string) *Payments {
-	return &Payments{db: db, table: table}
+	return &Payments{store{db: db, table: table}}
 }
 
 type paymentItem struct {
@@ -53,7 +55,10 @@ type paymentItem struct {
 	CardToken      string
 	CustomerRef    string
 	RefundedAmount int64
-	CreatedAt      string
+	// RefundCommitted soma o já estornado e os estornos pendentes. É ele que
+	// limita novos pedidos.
+	RefundCommitted int64 `dynamodbav:",omitempty"`
+	CreatedAt       string
 }
 
 type attemptItem struct {
@@ -69,22 +74,10 @@ type attemptItem struct {
 	Accepted          bool   `dynamodbav:",omitempty"`
 }
 
-type idempotencyItem struct {
-	PK          string
-	SK          string
-	Scope       string
-	Key         string
-	RequestHash string
-	ResourceID  string
-	CreatedAt   string
-}
-
 func paymentPK(id string) string { return paymentPrefix + id }
 
 // attemptSK usa zeros à esquerda para a Query devolver as tentativas em ordem.
 func attemptSK(n int) string { return fmt.Sprintf("ATT#%04d", n) }
-
-func idempotencyPK(scope, key string) string { return "IDEM#" + scope + "#" + key }
 
 func duePK(id string) string {
 	h := fnv.New32a()
@@ -97,26 +90,22 @@ func dueShardPK(shard int) string { return fmt.Sprintf("DUE#%d", shard) }
 // Create usa uma transação porque os dois itens só fazem sentido juntos: chave
 // sem pagamento prenderia o cliente, e pagamento sem chave permitiria outro.
 func (r *Payments) Create(ctx context.Context, p payment.Payment, rec idempotency.Record) (idempotency.Record, error) {
-	idem, err := attributevalue.MarshalMap(idempotencyItem{
-		PK: idempotencyPK(rec.Scope, rec.Key), SK: metaSK, Scope: rec.Scope, Key: rec.Key,
-		RequestHash: rec.RequestHash, ResourceID: rec.ResourceID, CreatedAt: formatTime(rec.CreatedAt),
-	})
+	idem, err := r.putKey(rec)
 	if err != nil {
-		return idempotency.Record{}, fmt.Errorf("montar item de idempotência: %w", err)
+		return idempotency.Record{}, err
 	}
 	item, err := attributevalue.MarshalMap(toPaymentItem(p))
 	if err != nil {
 		return idempotency.Record{}, fmt.Errorf("montar item de pagamento: %w", err)
 	}
-	notExists := aws.String("attribute_not_exists(" + infra.AttrPK + ")")
 	in := &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
-		{Put: &types.Put{TableName: &r.table, Item: idem, ConditionExpression: notExists}},
-		{Put: &types.Put{TableName: &r.table, Item: item, ConditionExpression: notExists}},
+		idem,
+		r.putNew(item),
 	}}
 
 	err = r.transact(ctx, in)
 	if cancelledBy(err, 0, "ConditionalCheckFailed") {
-		return r.getIdempotency(ctx, rec.Scope, rec.Key)
+		return r.existingKey(ctx, rec)
 	}
 	if err != nil {
 		return idempotency.Record{}, fmt.Errorf("gravar pagamento %s: %w", p.ID, err)
@@ -124,41 +113,14 @@ func (r *Payments) Create(ctx context.Context, p payment.Payment, rec idempotenc
 	return rec, nil
 }
 
-func (r *Payments) getIdempotency(ctx context.Context, scope, key string) (idempotency.Record, error) {
-	out, err := r.db.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: &r.table,
-		Key: map[string]types.AttributeValue{
-			infra.AttrPK: &types.AttributeValueMemberS{Value: idempotencyPK(scope, key)},
-			infra.AttrSK: &types.AttributeValueMemberS{Value: metaSK},
-		},
-		// Sem isto, quem perdeu a corrida poderia não enxergar o vencedor.
-		ConsistentRead: aws.Bool(true),
-	})
-	if err != nil {
-		return idempotency.Record{}, fmt.Errorf("ler chave de idempotência: %w", err)
-	}
-	if out.Item == nil {
-		return idempotency.Record{}, errors.New("chave de idempotência sumiu depois do conflito")
-	}
-	var item idempotencyItem
-	if err := attributevalue.UnmarshalMap(out.Item, &item); err != nil {
-		return idempotency.Record{}, fmt.Errorf("decodificar chave de idempotência: %w", err)
-	}
-	createdAt, err := parseTime(item.CreatedAt)
-	if err != nil {
-		return idempotency.Record{}, err
-	}
-	return idempotency.Record{Scope: item.Scope, Key: item.Key, RequestHash: item.RequestHash,
-		ResourceID: item.ResourceID, CreatedAt: createdAt}, nil
-}
-
-// Get lê o pagamento e as tentativas em uma única consulta consistente.
+// Get lê o pagamento e as tentativas em uma única consulta consistente. O limite
+// em META deixa de fora os estornos, que ficam depois dele na mesma partição.
 func (r *Payments) Get(ctx context.Context, id string) (payment.Payment, error) {
 	pages := dynamodb.NewQueryPaginator(r.db, &dynamodb.QueryInput{
 		TableName:              &r.table,
-		KeyConditionExpression: aws.String(infra.AttrPK + " = :pk"),
+		KeyConditionExpression: aws.String("PK = :pk AND SK <= :meta"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
-			":pk": &types.AttributeValueMemberS{Value: paymentPK(id)},
+			":pk": str(paymentPK(id)), ":meta": str(metaSK),
 		},
 		ConsistentRead: aws.Bool(true),
 	})
@@ -224,7 +186,7 @@ func decodePayment(raw map[string]types.AttributeValue) (payment.Payment, error)
 	if err := attributevalue.UnmarshalMap(raw, &item); err != nil {
 		return payment.Payment{}, err
 	}
-	p := payment.Payment{ID: item.ID, Status: payment.Status(item.Status), Amount: item.Amount,
+	p := payment.Payment{ID: item.ID, Status: payment.StatusAfterRefunds(payment.Status(item.Status), item.Amount, item.RefundedAmount), Amount: item.Amount,
 		Currency: item.Currency, CardToken: item.CardToken, CustomerRef: item.CustomerRef,
 		RefundedAmount: item.RefundedAmount}
 	var err error

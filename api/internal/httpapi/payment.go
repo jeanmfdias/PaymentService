@@ -2,11 +2,9 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 
-	"desafio/api/internal/idempotency"
 	"desafio/api/internal/payment"
 )
 
@@ -54,7 +52,7 @@ func (h paymentHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := h.service.Create(r.Context(), r.Header.Get("Idempotency-Key"), in)
 	if err != nil {
-		h.fail(w, r, err)
+		fail(w, r, h.log, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, createPaymentResponse{ID: p.ID, Status: p.Status})
@@ -63,26 +61,10 @@ func (h paymentHandler) create(w http.ResponseWriter, r *http.Request) {
 func (h paymentHandler) get(w http.ResponseWriter, r *http.Request) {
 	p, err := h.service.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
-		h.fail(w, r, err)
+		fail(w, r, h.log, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toPaymentResponse(p))
-}
-
-func (h paymentHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	switch {
-	case errors.Is(err, payment.ErrInvalid):
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-	case errors.Is(err, idempotency.ErrInvalidKey):
-		writeError(w, http.StatusBadRequest, "invalid_idempotency_key", err.Error())
-	case errors.Is(err, idempotency.ErrKeyReused):
-		writeError(w, http.StatusConflict, "idempotency_key_reused", err.Error())
-	case errors.Is(err, payment.ErrNotFound):
-		writeError(w, http.StatusNotFound, "payment_not_found", err.Error())
-	default:
-		h.log.ErrorContext(r.Context(), "falha ao atender pedido", "route", r.Pattern, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "erro interno, tente de novo com a mesma Idempotency-Key")
-	}
 }
 
 func toPaymentResponse(p payment.Payment) paymentResponse {

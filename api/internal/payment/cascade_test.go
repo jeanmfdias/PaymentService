@@ -12,6 +12,7 @@ import (
 	"desafio/api/internal/gateway"
 	"desafio/api/internal/payment"
 	"desafio/api/internal/repository"
+	"desafio/api/internal/work"
 )
 
 func newBoreal(t *testing.T) *gateway.Boreal {
@@ -209,7 +210,7 @@ func TestCrashDuringCascade(t *testing.T) {
 // switchCrash morre ao gravar a troca de gateway.
 type switchCrash struct{ *repository.Payments }
 
-func (r switchCrash) StartAttempt(ctx context.Context, l payment.Lease, previous *payment.Attempt, a payment.Attempt) error {
+func (r switchCrash) StartAttempt(ctx context.Context, l work.Lease, previous *payment.Attempt, a payment.Attempt) error {
 	if previous != nil {
 		return errCrash
 	}
@@ -222,7 +223,7 @@ type slowRepository struct {
 	freeze func()
 }
 
-func (r slowRepository) StartAttempt(ctx context.Context, l payment.Lease, previous *payment.Attempt, a payment.Attempt) error {
+func (r slowRepository) StartAttempt(ctx context.Context, l work.Lease, previous *payment.Attempt, a payment.Attempt) error {
 	defer r.freeze()
 	return r.Payments.StartAttempt(ctx, l, previous, a)
 }
@@ -234,7 +235,7 @@ func TestWorkerWithExpiredLeaseDoesNotSend(t *testing.T) {
 	now := time.Now()
 	proc := payment.NewProcessor(slowRepository{repo, func() { now = now.Add(time.Minute) }}, payment.Cascade{g}, quiet)
 	proc.SetClock(func() time.Time { return now })
-	if err := proc.Process(ctx, p.ID); !errors.Is(err, payment.ErrLeaseLost) {
+	if err := proc.Process(ctx, p.ID); !errors.Is(err, work.ErrLeaseLost) {
 		t.Fatalf("erro = %v, esperava ErrLeaseLost", err)
 	}
 	if g.charges != 0 {

@@ -1,4 +1,5 @@
-// Comando worker: consome a fila de pagamentos e republica os que pararam.
+// Comando worker: consome a fila de pagamentos e estornos e republica os que
+// pararam.
 package main
 
 import (
@@ -16,7 +17,9 @@ import (
 	"desafio/api/internal/infra"
 	"desafio/api/internal/payment"
 	"desafio/api/internal/queue"
+	"desafio/api/internal/refund"
 	"desafio/api/internal/repository"
+	"desafio/api/internal/work"
 	"desafio/api/internal/worker"
 )
 
@@ -37,7 +40,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	cascade, err := gateway.NewCascade(cfg.Gateways)
+	cascade, refunders, err := gateway.New(cfg.Gateways)
 	if err != nil {
 		return fmt.Errorf("configurar gateways: %w", err)
 	}
@@ -47,10 +50,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 
 	repo := repository.NewPayments(res.DB, cfg.TableName)
-	payments := payment.NewService(repo, queue.NewPublisher(res.SQS, res.QueueURL), log)
-	processor := payment.NewProcessor(repo, cascade, log)
-	consumer := worker.NewConsumer(log, queue.NewConsumer(res.SQS, res.QueueURL, log), processor, cfg.WorkerConcurrency, payment.ProcessTimeout)
-	sweeper := worker.NewSweeper(log, payments, sweepInterval)
+	refundRepo := repository.NewRefunds(res.DB, cfg.TableName)
+	router := worker.Router{
+		payment.IDPrefix: payment.NewProcessor(repo, cascade, log),
+		refund.IDPrefix:  refund.NewProcessor(refundRepo, refund.NewLedger(refundRepo, log), refunders, log),
+	}
+	consumer := worker.NewConsumer(log, queue.NewConsumer(res.SQS, res.QueueURL, log), router, cfg.WorkerConcurrency, work.ProcessTimeout)
+	sweeper := worker.NewSweeper(log, work.NewRedispatcher(repo, queue.NewPublisher(res.SQS, res.QueueURL)), sweepInterval)
 
 	log.Info("worker no ar", "queue", cfg.PaymentsQueue, "concurrency", cfg.WorkerConcurrency)
 	var running sync.WaitGroup

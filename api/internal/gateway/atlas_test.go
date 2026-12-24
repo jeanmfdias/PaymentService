@@ -45,6 +45,8 @@ func TestAtlasChargeOutcomes(t *testing.T) {
 		"pendente":            {202, `{"id":"at_1","status":"pending"}`, payment.OutcomePending, "", "at_1"},
 		"recusado":            {402, `{"id":"at_1","status":"failed","error":{"code":"stolen_card"}}`, payment.OutcomeDeclined, "stolen_card", "at_1"},
 		"fora do ar":          {503, `{"error":{"code":"unavailable"}}`, payment.OutcomeNotProcessed, "", ""},
+		"503 sem código":      {503, `{}`, payment.OutcomeUnknown, "", ""},
+		"400 sem código":      {400, `{"error":{}}`, payment.OutcomeUnknown, "", ""},
 		"fora do ar sem JSON": {503, `<html>`, payment.OutcomeUnknown, "", ""},
 		"pedido inválido":     {400, `{"error":{"code":"invalid_request"}}`, payment.OutcomeNotProcessed, "", ""},
 		"chave já usada":      {409, `{"error":{"code":"idempotency_mismatch"}}`, payment.OutcomeUnknown, "", ""},

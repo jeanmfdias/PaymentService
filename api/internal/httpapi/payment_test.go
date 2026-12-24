@@ -17,14 +17,14 @@ import (
 	"desafio/api/internal/infra"
 	"desafio/api/internal/localstacktest"
 	"desafio/api/internal/payment"
-	"desafio/api/internal/repository"
+	"desafio/api/internal/work"
 )
 
 const validBody = `{"amount":1050,"currency":"USD","cardToken":"tok_ok","customerRef":"cli_123"}`
 
 type nopPublisher struct{}
 
-func (nopPublisher) Publish(context.Context, payment.Due) error { return nil }
+func (nopPublisher) Publish(context.Context, work.Due) error { return nil }
 
 // newAPI monta a API completa sobre o DynamoDB do LocalStack.
 func newAPI(t *testing.T) http.Handler {
@@ -35,7 +35,7 @@ func newAPI(t *testing.T) http.Handler {
 	if err := infra.EnsureTable(ctx, db, table); err != nil {
 		t.Fatal(err)
 	}
-	return NewRouter(slog.New(slog.DiscardHandler), payment.NewService(repository.NewPayments(db, table), nopPublisher{}, slog.New(slog.DiscardHandler)))
+	return newRouter(t, db, table)
 }
 
 func do(api http.Handler, method, path, key, body string) *httptest.ResponseRecorder {
@@ -127,7 +127,7 @@ func TestGetUnknownPayment(t *testing.T) {
 
 // O serviço tem repositório nil: um pedido inválido que passasse daria panic.
 func TestCreateRejectsBadRequests(t *testing.T) {
-	api := NewRouter(slog.New(slog.DiscardHandler), payment.NewService(nil, nil, nil))
+	api := NewRouter(slog.New(slog.DiscardHandler), Services{Payments: payment.NewService(nil, nil, nil)})
 	cases := map[string]struct{ key, body string }{
 		"sem Idempotency-Key": {"", validBody},
 		"corpo vazio":         {"k", ""},
@@ -169,13 +169,13 @@ func (s stubService) Create(context.Context, string, payment.CreateInput) (payme
 func (s stubService) Get(context.Context, string) (payment.Payment, error) { return s.payment, s.err }
 
 func TestGetAttemptsContract(t *testing.T) {
-	api := NewRouter(slog.New(slog.DiscardHandler), stubService{payment: payment.Payment{
+	api := NewRouter(slog.New(slog.DiscardHandler), Services{Payments: stubService{payment: payment.Payment{
 		ID: "pay_1", Status: payment.StatusCaptured, Amount: 1050, Currency: "USD", CardToken: "tok_secreto",
 		Attempts: []payment.Attempt{
 			{ID: "att_1", Gateway: "atlas", Status: "DECLINED", DeclineCode: "do_not_honor", ProviderReference: "at_000001"},
 			{ID: "att_2", Gateway: "boreal", Status: "CAPTURED", ProviderReference: "bo_000002"},
 		},
-	}})
+	}}})
 	want := `{"id":"pay_1","status":"CAPTURED","amount":1050,"currency":"USD","refundedAmount":0,"attempts":[` +
 		`{"id":"att_1","gateway":"atlas","status":"DECLINED","declineCode":"do_not_honor","providerReference":"at_000001"},` +
 		`{"id":"att_2","gateway":"boreal","status":"CAPTURED","declineCode":null,"providerReference":"bo_000002"}]}`
@@ -186,7 +186,7 @@ func TestGetAttemptsContract(t *testing.T) {
 
 func TestInternalErrorIsHiddenAndLogged(t *testing.T) {
 	var logs bytes.Buffer
-	api := NewRouter(slog.New(slog.NewJSONHandler(&logs, nil)), stubService{err: errors.New("detalhe interno")})
+	api := NewRouter(slog.New(slog.NewJSONHandler(&logs, nil)), Services{Payments: stubService{err: errors.New("detalhe interno")}})
 	rec := do(api, "POST", "/v1/payments", "k", validBody)
 	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "detalhe interno") {
 		t.Fatalf("POST = %d %s", rec.Code, rec.Body)
@@ -198,7 +198,7 @@ func TestInternalErrorIsHiddenAndLogged(t *testing.T) {
 
 // Escapes válidos não podem ser confundidos com os malformados.
 func TestCreateAcceptsValidEscapes(t *testing.T) {
-	api := NewRouter(slog.New(slog.DiscardHandler), stubService{payment: payment.Payment{ID: "pay_1", Status: payment.StatusProcessing}})
+	api := NewRouter(slog.New(slog.DiscardHandler), Services{Payments: stubService{payment: payment.Payment{ID: "pay_1", Status: payment.StatusProcessing}}})
 	for _, ref := range []string{"José 😀", `\ud83d\ude00`, `Jos\u00e9`, `\\ud800`, `\"\u005c`} {
 		if rec := do(api, "POST", "/v1/payments", "k", strings.Replace(validBody, "cli_123", ref, 1)); rec.Code != http.StatusAccepted {
 			t.Errorf("customerRef %s = %d %s, esperava 202", ref, rec.Code, rec.Body)

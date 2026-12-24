@@ -8,19 +8,19 @@ import (
 	"time"
 )
 
-// Redispatcher devolve à fila os pagamentos vencidos.
+// Redispatcher devolve à fila os pagamentos e estornos vencidos.
 type Redispatcher interface {
 	RedispatchDue(ctx context.Context, now time.Time) (int, error)
 }
 
 type Sweeper struct {
 	log      *slog.Logger
-	payments Redispatcher
+	due      Redispatcher
 	interval time.Duration
 }
 
-func NewSweeper(log *slog.Logger, payments Redispatcher, interval time.Duration) *Sweeper {
-	return &Sweeper{log: log, payments: payments, interval: interval}
+func NewSweeper(log *slog.Logger, due Redispatcher, interval time.Duration) *Sweeper {
+	return &Sweeper{log: log, due: due, interval: interval}
 }
 
 // Run varre ao iniciar e depois a cada intervalo, até ctx ser cancelado. Uma
@@ -29,9 +29,9 @@ func (s *Sweeper) Run(ctx context.Context) {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		published, err := s.payments.RedispatchDue(ctx, time.Now())
+		published, err := s.due.RedispatchDue(ctx, time.Now())
 		if published > 0 {
-			s.log.InfoContext(ctx, "pagamentos parados republicados", "count", published)
+			s.log.InfoContext(ctx, "trabalho parado republicado", "count", published)
 		}
 		if err != nil && ctx.Err() == nil {
 			s.log.ErrorContext(ctx, "varredura interrompida", "error", err)

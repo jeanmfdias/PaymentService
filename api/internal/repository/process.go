@@ -12,9 +12,13 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"desafio/api/internal/payment"
+	"desafio/api/internal/work"
 )
 
 var _ payment.ProcessRepository = (*Payments)(nil)
+
+// claimable: há trabalho pendente e nenhum worker com a posse.
+const claimable = "attribute_exists(DueSK) AND (attribute_not_exists(LeaseUntil) OR LeaseUntil < :now)"
 
 func str(v string) types.AttributeValue { return &types.AttributeValueMemberS{Value: v} }
 
@@ -22,13 +26,13 @@ func itemKey(pk, sk string) map[string]types.AttributeValue {
 	return map[string]types.AttributeValue{"PK": str(pk), "SK": str(sk)}
 }
 
-// Claim só vale para pagamento pendente: os concluídos não têm DueSK.
-func (r *Payments) Claim(ctx context.Context, lease payment.Lease, now time.Time) (bool, error) {
+// Claim só vale para trabalho pendente: os concluídos não têm DueSK.
+func (r *store) Claim(ctx context.Context, lease work.Lease, now time.Time) (bool, error) {
 	_, err := r.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:           &r.table,
-		Key:                 itemKey(paymentPK(lease.PaymentID), metaSK),
+		Key:                 workKey(lease.ID),
 		UpdateExpression:    aws.String("SET LeaseToken = :token, LeaseUntil = :until, DueSK = :until"),
-		ConditionExpression: aws.String("attribute_exists(DueSK) AND (attribute_not_exists(LeaseUntil) OR LeaseUntil < :now)"),
+		ConditionExpression: aws.String(claimable),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
 			":token": str(lease.Token), ":until": str(formatTime(lease.Until)), ":now": str(formatTime(now)),
 		},
@@ -37,16 +41,16 @@ func (r *Payments) Claim(ctx context.Context, lease payment.Lease, now time.Time
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("tomar posse do pagamento %s: %w", lease.PaymentID, err)
+		return false, fmt.Errorf("tomar posse de %s: %w", lease.ID, err)
 	}
 	return true, nil
 }
 
 // StartAttempt usa transação para que só o dono da posse abra a tentativa, e
 // para que a troca de gateway não tenha estado intermediário.
-func (r *Payments) StartAttempt(ctx context.Context, lease payment.Lease, previous *payment.Attempt, a payment.Attempt) error {
+func (r *Payments) StartAttempt(ctx context.Context, lease work.Lease, previous *payment.Attempt, a payment.Attempt) error {
 	item, err := attributevalue.MarshalMap(attemptItem{
-		PK: paymentPK(lease.PaymentID), SK: attemptSK(a.Number), ID: a.ID, Gateway: a.Gateway,
+		PK: paymentPK(lease.ID), SK: attemptSK(a.Number), ID: a.ID, Gateway: a.Gateway,
 		Status: string(a.Status), CreatedAt: formatTime(a.CreatedAt),
 		SentAt: formatTime(a.SentAt),
 	})
@@ -58,18 +62,18 @@ func (r *Payments) StartAttempt(ctx context.Context, lease payment.Lease, previo
 		{Put: &types.Put{TableName: &r.table, Item: item, ConditionExpression: aws.String("attribute_not_exists(PK)")}},
 	}
 	if previous != nil {
-		items = append(items, r.updateAttempt(lease.PaymentID, *previous))
+		items = append(items, r.updateAttempt(lease.ID, *previous))
 	}
 	err = r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
 	return leaseError(err, "gravar tentativa "+a.ID)
 }
 
 // RecordResend também exige a posse: quem a perdeu não reenvia.
-func (r *Payments) RecordResend(ctx context.Context, lease payment.Lease, a payment.Attempt) error {
+func (r *Payments) RecordResend(ctx context.Context, lease work.Lease, a payment.Attempt) error {
 	err := r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
 		r.ownedBy(lease),
 		{Update: &types.Update{
-			TableName: &r.table, Key: itemKey(paymentPK(lease.PaymentID), attemptSK(a.Number)),
+			TableName: &r.table, Key: itemKey(paymentPK(lease.ID), attemptSK(a.Number)),
 			UpdateExpression:          aws.String("SET SentAt = :sent"),
 			ConditionExpression:       aws.String("attribute_exists(PK)"),
 			ExpressionAttributeValues: map[string]types.AttributeValue{":sent": str(formatTime(a.SentAt))},
@@ -79,16 +83,16 @@ func (r *Payments) RecordResend(ctx context.Context, lease payment.Lease, a paym
 }
 
 // ownedBy cancela a transação se a posse não for mais de lease.
-func (r *Payments) ownedBy(lease payment.Lease) types.TransactWriteItem {
+func (r *store) ownedBy(lease work.Lease) types.TransactWriteItem {
 	return types.TransactWriteItem{ConditionCheck: &types.ConditionCheck{
-		TableName: &r.table, Key: itemKey(paymentPK(lease.PaymentID), metaSK),
+		TableName: &r.table, Key: workKey(lease.ID),
 		ConditionExpression:       aws.String("LeaseToken = :token"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{":token": str(lease.Token)},
 	}}
 }
 
 // SaveOutcome usa transação para que pagamento e tentativa nunca se contradigam.
-func (r *Payments) SaveOutcome(ctx context.Context, lease payment.Lease, p payment.Payment, a payment.Attempt) error {
+func (r *Payments) SaveOutcome(ctx context.Context, lease work.Lease, p payment.Payment, a payment.Attempt) error {
 	update := "SET #status = :status REMOVE LeaseToken, LeaseUntil, DuePK, DueSK"
 	values := map[string]types.AttributeValue{":status": str(string(p.Status)), ":token": str(lease.Token)}
 	if !p.NextActionAt.IsZero() {
@@ -107,6 +111,49 @@ func (r *Payments) SaveOutcome(ctx context.Context, lease payment.Lease, p payme
 	return leaseError(err, "gravar resultado de "+a.ID)
 }
 
+// ConfirmCapture aceita pagamento em aberto ou recusado: o cliente foi cobrado, e
+// isso vale mais do que o que sabíamos. Um capturado não muda mais por aqui.
+func (r *Payments) ConfirmCapture(ctx context.Context, paymentID string, a payment.Attempt) (bool, error) {
+	err := r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		{Update: &types.Update{
+			TableName: &r.table, Key: itemKey(paymentPK(paymentID), metaSK),
+			UpdateExpression:         aws.String("SET #status = :captured REMOVE LeaseToken, LeaseUntil, DuePK, DueSK"),
+			ConditionExpression:      aws.String("attribute_exists(PK) AND #status <> :captured"),
+			ExpressionAttributeNames: map[string]string{"#status": "Status"},
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":captured": str(string(payment.StatusCaptured)),
+			},
+		}},
+		r.updateAttempt(paymentID, a),
+	}})
+	if cancelledBy(err, 0, "ConditionalCheckFailed") {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("confirmar cobrança %s: %w", a.ID, err)
+	}
+	return true, nil
+}
+
+func (r *store) Hasten(ctx context.Context, id string, now, next time.Time) (bool, error) {
+	_, err := r.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:           &r.table,
+		Key:                 workKey(id),
+		UpdateExpression:    aws.String("SET DueSK = :next"),
+		ConditionExpression: aws.String(claimable),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":next": str(formatTime(next)), ":now": str(formatTime(now)),
+		},
+	})
+	if lostRace(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("antecipar %s: %w", id, err)
+	}
+	return true, nil
+}
+
 // updateAttempt grava o resultado conhecido de uma tentativa.
 func (r *Payments) updateAttempt(paymentID string, a payment.Attempt) types.TransactWriteItem {
 	return types.TransactWriteItem{Update: &types.Update{
@@ -123,7 +170,7 @@ func (r *Payments) updateAttempt(paymentID string, a payment.Attempt) types.Tran
 
 func leaseError(err error, action string) error {
 	if cancelledBy(err, 0, "ConditionalCheckFailed") {
-		return fmt.Errorf("%s: %w", action, payment.ErrLeaseLost)
+		return fmt.Errorf("%s: %w", action, work.ErrLeaseLost)
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", action, err)

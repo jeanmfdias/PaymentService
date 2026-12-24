@@ -3,6 +3,7 @@ package payment
 
 import (
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -49,6 +50,27 @@ const (
 	AttemptDeclined AttemptStatus = "DECLINED"
 	AttemptFailed   AttemptStatus = "FAILED" // o gateway não processou
 )
+
+// Captured devolve a tentativa que cobrou o cliente, se houver.
+func (p Payment) Captured() (Attempt, bool) {
+	i := slices.IndexFunc(p.Attempts, func(a Attempt) bool { return a.Status == AttemptCaptured })
+	if i < 0 {
+		return Attempt{}, false
+	}
+	return p.Attempts[i], true
+}
+
+// StatusAfterRefunds dá o status de um pagamento a partir do gravado e do total
+// estornado. Calcular na leitura impede que os dois se contradigam.
+func StatusAfterRefunds(stored Status, amount, refunded int64) Status {
+	switch {
+	case stored != StatusCaptured || refunded <= 0:
+		return stored
+	case refunded >= amount:
+		return StatusRefunded
+	}
+	return StatusPartiallyRefunded
+}
 
 // Attempt é uma tentativa de cobrança em um gateway.
 type Attempt struct {

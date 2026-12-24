@@ -17,6 +17,9 @@ type Config struct {
 	PaymentsDLQ   string
 	// Gateways na ordem da cascata.
 	Gateways []Gateway
+	// WebhookSecrets tem ATLAS_WEBHOOK_SECRET, por exemplo, em "atlas". Independe
+	// da cascata: um gateway fora dela ainda avisa sobre cobranças antigas.
+	WebhookSecrets map[string]string
 	// WorkerConcurrency é quantos pagamentos um worker processa ao mesmo tempo.
 	WorkerConcurrency int
 }
@@ -45,6 +48,10 @@ func Load() (Config, error) {
 		name = strings.TrimSpace(name)
 		prefix := strings.ToUpper(name)
 		cfg.Gateways = append(cfg.Gateways, Gateway{Name: name, URL: os.Getenv(prefix + "_URL"), Key: os.Getenv(prefix + "_KEY")})
+	}
+	cfg.WebhookSecrets = map[string]string{
+		"atlas":  os.Getenv("ATLAS_WEBHOOK_SECRET"),
+		"boreal": os.Getenv("BOREAL_WEBHOOK_SECRET"),
 	}
 	var err error
 	if cfg.WorkerConcurrency, err = strconv.Atoi(env("WORKER_CONCURRENCY", "20")); err != nil || cfg.WorkerConcurrency < 1 {

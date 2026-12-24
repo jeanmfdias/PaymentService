@@ -12,17 +12,36 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"desafio/api/internal/infra"
-	"desafio/api/internal/payment"
+	"desafio/api/internal/refund"
+	"desafio/api/internal/work"
 )
 
 // Limite por partição em cada busca, para uma cheia não atrasar as outras. O
 // que sobrar continua vencido e sai na próxima.
 const duePageSize = 100
 
+var _ work.DueRepository = (*Payments)(nil)
+
+// workKey acha o item de um pagamento ou estorno a partir do id.
+func workKey(id string) map[string]types.AttributeValue {
+	if paymentID, ok := refund.PaymentIDOf(id); ok {
+		return itemKey(paymentPK(paymentID), refundSK(id))
+	}
+	return itemKey(paymentPK(id), metaSK)
+}
+
+// workID desfaz workKey: o índice só projeta as chaves.
+func workID(pk, sk string) string {
+	if id, ok := strings.CutPrefix(sk, refundPrefix); ok {
+		return id
+	}
+	return strings.TrimPrefix(pk, paymentPrefix)
+}
+
 // ListDue devolve os vencidos até until, dos mais antigos para os mais novos em
 // cada partição. O índice pode estar atrasado: confirme com PostponeDue.
-func (r *Payments) ListDue(ctx context.Context, until time.Time) ([]payment.Due, error) {
-	var due []payment.Due
+func (r *store) ListDue(ctx context.Context, until time.Time) ([]work.Due, error) {
+	var due []work.Due
 	for shard := range DueShards {
 		out, err := r.db.Query(ctx, &dynamodb.QueryInput{
 			TableName:              &r.table,
@@ -35,32 +54,29 @@ func (r *Payments) ListDue(ctx context.Context, until time.Time) ([]payment.Due,
 			Limit: aws.Int32(duePageSize),
 		})
 		if err != nil {
-			return nil, fmt.Errorf("buscar pagamentos vencidos: %w", err)
+			return nil, fmt.Errorf("buscar trabalho vencido: %w", err)
 		}
 		for _, raw := range out.Items {
 			var item paymentItem
 			if err := attributevalue.UnmarshalMap(raw, &item); err != nil {
-				return nil, fmt.Errorf("decodificar pagamento vencido: %w", err)
+				return nil, fmt.Errorf("decodificar trabalho vencido: %w", err)
 			}
 			at, err := parseTime(item.DueSK)
 			if err != nil {
 				return nil, fmt.Errorf("decodificar vencimento de %s: %w", item.PK, err)
 			}
-			due = append(due, payment.Due{PaymentID: strings.TrimPrefix(item.PK, paymentPrefix), At: at})
+			due = append(due, work.Due{ID: workID(item.PK, item.SK), At: at})
 		}
 	}
 	return due, nil
 }
 
 // PostponeDue adia o vencimento, se ele ainda for o que foi lido. Devolve false
-// se outra réplica chegou antes ou se o pagamento já não está pendente.
-func (r *Payments) PostponeDue(ctx context.Context, d payment.Due, next time.Time) (bool, error) {
+// se outra réplica chegou antes ou se o trabalho já não está pendente.
+func (r *store) PostponeDue(ctx context.Context, d work.Due, next time.Time) (bool, error) {
 	_, err := r.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName: &r.table,
-		Key: map[string]types.AttributeValue{
-			infra.AttrPK: &types.AttributeValueMemberS{Value: paymentPK(d.PaymentID)},
-			infra.AttrSK: &types.AttributeValueMemberS{Value: metaSK},
-		},
+		TableName:           &r.table,
+		Key:                 workKey(d.ID),
 		UpdateExpression:    aws.String("SET " + infra.AttrDueSK + " = :next"),
 		ConditionExpression: aws.String(infra.AttrDueSK + " = :current"),
 		ExpressionAttributeValues: map[string]types.AttributeValue{
@@ -72,7 +88,7 @@ func (r *Payments) PostponeDue(ctx context.Context, d payment.Due, next time.Tim
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("adiar pagamento %s: %w", d.PaymentID, err)
+		return false, fmt.Errorf("adiar %s: %w", d.ID, err)
 	}
 	return true, nil
 }

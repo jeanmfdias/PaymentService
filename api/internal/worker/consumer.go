@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,7 +22,19 @@ type Queue interface {
 }
 
 type Processor interface {
-	Process(ctx context.Context, paymentID string) error
+	Process(ctx context.Context, id string) error
+}
+
+// Router escolhe o Processor pelo prefixo do id: "pay_" ou "ref_".
+type Router map[string]Processor
+
+func (r Router) Process(ctx context.Context, id string) error {
+	for prefix, p := range r {
+		if strings.HasPrefix(id, prefix) {
+			return p.Process(ctx, id)
+		}
+	}
+	return fmt.Errorf("nenhum processador para %q", id)
 }
 
 // Consumer processa cada mensagem em sua goroutine, com um limite de vagas. Só
@@ -96,12 +110,12 @@ func (c *Consumer) handle(ctx context.Context, m queue.Message) {
 	// Encerrar o processo não interrompe uma cobrança no meio.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
 	defer cancel()
-	if err := c.processor.Process(ctx, m.PaymentID); err != nil {
+	if err := c.processor.Process(ctx, m.ID); err != nil {
 		// Sem apagar: a mensagem volta depois do visibility timeout.
-		c.log.ErrorContext(ctx, "falha ao processar pagamento", "paymentId", m.PaymentID, "error", err)
+		c.log.ErrorContext(ctx, "falha ao processar", "id", m.ID, "error", err)
 		return
 	}
 	if err := c.queue.Delete(ctx, m); err != nil {
-		c.log.WarnContext(ctx, "mensagem processada, mas não apagada", "paymentId", m.PaymentID, "error", err)
+		c.log.WarnContext(ctx, "mensagem processada, mas não apagada", "id", m.ID, "error", err)
 	}
 }

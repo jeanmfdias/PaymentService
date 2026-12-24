@@ -17,7 +17,9 @@ import (
 	"desafio/api/internal/infra"
 	"desafio/api/internal/payment"
 	"desafio/api/internal/queue"
+	"desafio/api/internal/refund"
 	"desafio/api/internal/repository"
+	"desafio/api/internal/webhook"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -37,16 +39,27 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	verifiers, err := webhook.NewVerifiers(cfg.WebhookSecrets)
+	if err != nil {
+		return err
+	}
 	res, err := infra.Setup(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("bootstrap: %w", err)
 	}
 	log.Info("infraestrutura pronta", "table", cfg.TableName, "queue", cfg.PaymentsQueue, "dlq", cfg.PaymentsDLQ)
 
-	payments := payment.NewService(repository.NewPayments(res.DB, cfg.TableName), queue.NewPublisher(res.SQS, res.QueueURL), log)
+	publisher := queue.NewPublisher(res.SQS, res.QueueURL)
+	payments := payment.NewService(repository.NewPayments(res.DB, cfg.TableName), publisher, log)
+	refundRepo := repository.NewRefunds(res.DB, cfg.TableName)
+	services := httpapi.Services{
+		Payments: payments,
+		Refunds:  refund.NewService(refundRepo, payments, publisher, log),
+		Webhooks: webhook.NewService(verifiers, payments, refund.NewLedger(refundRepo, log), log),
+	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           httpapi.NewRouter(log, payments),
+		Handler:           httpapi.NewRouter(log, services),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 	}
