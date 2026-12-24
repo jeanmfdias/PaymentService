@@ -93,10 +93,12 @@ func (r *store) ownedBy(lease work.Lease) types.TransactWriteItem {
 
 // SaveOutcome usa transação para que pagamento e tentativa nunca se contradigam.
 func (r *Payments) SaveOutcome(ctx context.Context, lease work.Lease, p payment.Payment, a payment.Attempt) error {
-	update := "SET #status = :status REMOVE LeaseToken, LeaseUntil, DuePK, DueSK"
+	update := "SET #status = :status, DueSK = :due REMOVE LeaseToken, LeaseUntil"
 	values := map[string]types.AttributeValue{":status": str(string(p.Status)), ":token": str(lease.Token)}
-	if !p.NextActionAt.IsZero() {
-		update = "SET #status = :status, DueSK = :due REMOVE LeaseToken, LeaseUntil"
+	if p.NextActionAt.IsZero() {
+		update = "SET #status = :status, ConcludedAt = :concluded REMOVE LeaseToken, LeaseUntil, DuePK, DueSK"
+		values[":concluded"] = str(formatTime(p.ConcludedAt))
+	} else {
 		values[":due"] = str(formatTime(p.NextActionAt))
 	}
 	err := r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
@@ -113,10 +115,10 @@ func (r *Payments) SaveOutcome(ctx context.Context, lease work.Lease, p payment.
 
 // ConfirmCapture aceita pagamento em aberto ou recusado: o cliente foi cobrado, e
 // isso vale mais do que o que sabíamos. Um capturado não muda mais por aqui.
-func (r *Payments) ConfirmCapture(ctx context.Context, paymentID string, a payment.Attempt) (bool, error) {
-	err := r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+func (r *Payments) ConfirmCapture(ctx context.Context, p payment.Payment, a payment.Attempt, wake time.Time) (bool, error) {
+	items := []types.TransactWriteItem{
 		{Update: &types.Update{
-			TableName: &r.table, Key: itemKey(paymentPK(paymentID), metaSK),
+			TableName: &r.table, Key: itemKey(paymentPK(p.ID), metaSK),
 			UpdateExpression:         aws.String("SET #status = :captured REMOVE LeaseToken, LeaseUntil, DuePK, DueSK"),
 			ConditionExpression:      aws.String("attribute_exists(PK) AND #status <> :captured"),
 			ExpressionAttributeNames: map[string]string{"#status": "Status"},
@@ -124,8 +126,12 @@ func (r *Payments) ConfirmCapture(ctx context.Context, paymentID string, a payme
 				":captured": str(string(payment.StatusCaptured)),
 			},
 		}},
-		r.updateAttempt(paymentID, a),
-	}})
+		r.updateAttempt(p.ID, a),
+	}
+	if p.SubscriptionID != "" {
+		items = append(items, r.wakeSubscription(p.SubscriptionID, wake))
+	}
+	err := r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
 	if cancelledBy(err, 0, "ConditionalCheckFailed") {
 		return false, nil
 	}
@@ -133,6 +139,19 @@ func (r *Payments) ConfirmCapture(ctx context.Context, paymentID string, a payme
 		return false, fmt.Errorf("confirmar cobrança %s: %w", a.ID, err)
 	}
 	return true, nil
+}
+
+// wakeSubscription põe a assinatura no índice de pendências. Mudar Version faz
+// quem a leu antes da captura ler de novo, em vez de apagar o vencimento.
+func (r *Payments) wakeSubscription(id string, at time.Time) types.TransactWriteItem {
+	return types.TransactWriteItem{Update: &types.Update{
+		TableName: &r.table, Key: workKey(id),
+		UpdateExpression:    aws.String("SET DuePK = :shard, DueSK = :at ADD Version :one"),
+		ConditionExpression: aws.String("attribute_exists(PK)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":shard": str(duePK(id)), ":at": str(formatTime(at)), ":one": &types.AttributeValueMemberN{Value: "1"},
+		},
+	}}
 }
 
 func (r *store) Hasten(ctx context.Context, id string, now, next time.Time) (bool, error) {

@@ -34,6 +34,8 @@ services:
         AWS_SECRET_ACCESS_KEY: test
       ATLAS_WEBHOOK_SECRET: atlas_whsec
       BOREAL_WEBHOOK_SECRET: boreal_whsec
+      # Liga POST /internal/run-renewals. Só para testes: fora daqui, deixe desligada.
+      RUN_RENEWALS_ENABLED: ${RUN_RENEWALS_ENABLED:-true}
     depends_on:
       localstack: { condition: service_healthy }
       simulador: { condition: service_started }

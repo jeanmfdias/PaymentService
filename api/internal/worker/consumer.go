@@ -25,7 +25,7 @@ type Processor interface {
 	Process(ctx context.Context, id string) error
 }
 
-// Router escolhe o Processor pelo prefixo do id: "pay_" ou "ref_".
+// Router escolhe o Processor pelo prefixo do id: "pay_", "ref_" ou "sub_".
 type Router map[string]Processor
 
 func (r Router) Process(ctx context.Context, id string) error {

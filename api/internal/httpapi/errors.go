@@ -8,6 +8,7 @@ import (
 	"desafio/api/internal/idempotency"
 	"desafio/api/internal/payment"
 	"desafio/api/internal/refund"
+	"desafio/api/internal/subscription"
 	"desafio/api/internal/webhook"
 )
 
@@ -19,10 +20,12 @@ var apiErrors = []struct {
 }{
 	{payment.ErrInvalid, http.StatusBadRequest, "invalid_request"},
 	{refund.ErrInvalid, http.StatusBadRequest, "invalid_request"},
+	{subscription.ErrInvalid, http.StatusBadRequest, "invalid_request"},
 	{idempotency.ErrInvalidKey, http.StatusBadRequest, "invalid_idempotency_key"},
 	{idempotency.ErrKeyReused, http.StatusConflict, "idempotency_key_reused"},
 	{payment.ErrNotFound, http.StatusNotFound, "payment_not_found"},
 	{refund.ErrNotFound, http.StatusNotFound, "refund_not_found"},
+	{subscription.ErrNotFound, http.StatusNotFound, "subscription_not_found"},
 	{refund.ErrNotRefundable, http.StatusConflict, "payment_not_refundable"},
 	{refund.ErrInsufficientBalance, http.StatusUnprocessableEntity, "insufficient_refund_balance"},
 	{webhook.ErrUnknownGateway, http.StatusNotFound, "unknown_gateway"},

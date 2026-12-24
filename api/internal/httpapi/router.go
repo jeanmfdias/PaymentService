@@ -8,9 +8,12 @@ import (
 
 // Services são os domínios que as rotas atendem.
 type Services struct {
-	Payments PaymentService
-	Refunds  RefundService
-	Webhooks WebhookService
+	Payments      PaymentService
+	Refunds       RefundService
+	Webhooks      WebhookService
+	Subscriptions SubscriptionService
+	// Renewals é opcional: sem ele, a rota interna não existe.
+	Renewals RenewalService
 }
 
 func NewRouter(log *slog.Logger, s Services) http.Handler {
@@ -26,6 +29,13 @@ func NewRouter(log *slog.Logger, s Services) http.Handler {
 	r := refundHandler{log: log, service: s.Refunds}
 	mux.HandleFunc("POST /v1/payments/{id}/refunds", r.create)
 	mux.HandleFunc("GET /v1/refunds/{id}", r.get)
+
+	sub := subscriptionHandler{log: log, service: s.Subscriptions}
+	mux.HandleFunc("POST /v1/subscriptions", sub.create)
+	mux.HandleFunc("GET /v1/subscriptions/{id}", sub.get)
+	if s.Renewals != nil {
+		mux.HandleFunc("POST /internal/run-renewals", renewalHandler{log: log, service: s.Renewals}.run)
+	}
 
 	mux.HandleFunc("POST /webhooks/{gateway}", webhookHandler{log: log, service: s.Webhooks}.receive)
 	return mux

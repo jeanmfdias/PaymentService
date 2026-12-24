@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"desafio/api/internal/work"
 )
@@ -12,6 +14,8 @@ import (
 const (
 	attemptPrefix     = "att_"
 	doubleChargeAlert = "cobrança em dobro: o cliente pagou duas vezes, é preciso estornar uma"
+
+	lateCaptureAlert = "cobrança de assinatura aprovada depois de recusada: conferir se o ciclo foi pago duas vezes"
 
 	maxConfirmTries = 5
 )
@@ -49,16 +53,32 @@ func (s *Service) ConfirmCharge(ctx context.Context, n Notice) (Payment, bool, e
 			s.log.ErrorContext(ctx, doubleChargeAlert, append(attrs, "capturedAttemptId", captured.ID)...)
 			return Payment{}, false, nil
 		}
-		confirmed, err := s.repo.ConfirmCapture(ctx, p.ID, a.with(ChargeResult{Outcome: OutcomeApproved, Reference: n.Reference}))
+		now := work.Now(s.now)
+		// Gravar quando acordar a assinatura cobre o aviso que se perder abaixo: em
+		// PAST_DUE, nada mais a traria de volta.
+		confirmed, err := s.repo.ConfirmCapture(ctx, p, a.with(ChargeResult{Outcome: OutcomeApproved, Reference: n.Reference}), now.Add(work.DispatchGrace))
 		if err != nil {
 			return Payment{}, false, err
 		}
 		if confirmed {
 			s.log.InfoContext(ctx, "cobrança confirmada pelo gateway", attrs...)
+			if p.SubscriptionID != "" && p.Status == StatusDeclined {
+				// O ciclo pode já ter sido cobrado de novo por causa da recusa.
+				s.log.ErrorContext(ctx, lateCaptureAlert, append(attrs, "subscriptionId", p.SubscriptionID)...)
+			}
+			notifySubscription(ctx, s.publisher, s.log, p, now)
 		}
 		// Lê de novo: confirma o que foi gravado, por este aviso ou por outro.
 	}
 	return Payment{}, false, fmt.Errorf("pagamento da tentativa %s mudou %d vezes durante a confirmação", n.AttemptID, maxConfirmTries)
+}
+
+// notifySubscription chama a assinatura para reagir ao resultado do pagamento. Se
+// o aviso se perder, o vencimento gravado nela a traz de volta.
+func notifySubscription(ctx context.Context, publisher work.Publisher, log *slog.Logger, p Payment, now time.Time) {
+	if p.SubscriptionID != "" {
+		work.Dispatch(ctx, publisher, log, work.Due{ID: p.SubscriptionID, At: now})
+	}
 }
 
 // Recheck antecipa a consulta de um pagamento em aberto. Serve para o aviso de

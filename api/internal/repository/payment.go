@@ -29,7 +29,7 @@ const (
 	timeLayout = "2006-01-02T15:04:05.000Z"
 )
 
-// store é o acesso à tabela que pagamentos e estornos compartilham.
+// store é o acesso à tabela que os domínios compartilham.
 type store struct {
 	db    *dynamodb.Client
 	table string
@@ -59,6 +59,8 @@ type paymentItem struct {
 	// limita novos pedidos.
 	RefundCommitted int64 `dynamodbav:",omitempty"`
 	CreatedAt       string
+	ConcludedAt     string `dynamodbav:",omitempty"`
+	SubscriptionID  string `dynamodbav:",omitempty"`
 }
 
 type attemptItem struct {
@@ -174,6 +176,7 @@ func toPaymentItem(p payment.Payment) paymentItem {
 		PK: paymentPK(p.ID), SK: metaSK, ID: p.ID, Status: string(p.Status), Amount: p.Amount,
 		Currency: p.Currency, CardToken: p.CardToken, CustomerRef: p.CustomerRef,
 		RefundedAmount: p.RefundedAmount, CreatedAt: formatTime(p.CreatedAt),
+		ConcludedAt: formatOptional(p.ConcludedAt), SubscriptionID: p.SubscriptionID,
 	}
 	if !p.NextActionAt.IsZero() {
 		item.DuePK, item.DueSK = duePK(p.ID), formatTime(p.NextActionAt)
@@ -188,15 +191,16 @@ func decodePayment(raw map[string]types.AttributeValue) (payment.Payment, error)
 	}
 	p := payment.Payment{ID: item.ID, Status: payment.StatusAfterRefunds(payment.Status(item.Status), item.Amount, item.RefundedAmount), Amount: item.Amount,
 		Currency: item.Currency, CardToken: item.CardToken, CustomerRef: item.CustomerRef,
-		RefundedAmount: item.RefundedAmount}
+		RefundedAmount: item.RefundedAmount, SubscriptionID: item.SubscriptionID}
 	var err error
 	if p.CreatedAt, err = parseTime(item.CreatedAt); err != nil {
 		return payment.Payment{}, err
 	}
-	if item.DueSK != "" {
-		if p.NextActionAt, err = parseTime(item.DueSK); err != nil {
-			return payment.Payment{}, err
-		}
+	if p.NextActionAt, err = parseOptional(item.DueSK); err != nil {
+		return payment.Payment{}, err
+	}
+	if p.ConcludedAt, err = parseOptional(item.ConcludedAt); err != nil {
+		return payment.Payment{}, err
 	}
 	return p, nil
 }
@@ -204,3 +208,18 @@ func decodePayment(raw map[string]types.AttributeValue) (payment.Payment, error)
 func formatTime(t time.Time) string { return t.UTC().Format(timeLayout) }
 
 func parseTime(v string) (time.Time, error) { return time.Parse(timeLayout, v) }
+
+// formatOptional e parseOptional tratam a hora zero como atributo ausente.
+func formatOptional(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return formatTime(t)
+}
+
+func parseOptional(v string) (time.Time, error) {
+	if v == "" {
+		return time.Time{}, nil
+	}
+	return parseTime(v)
+}

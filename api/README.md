@@ -1,6 +1,6 @@
 # API de pagamentos
 
-Serviço em Go que cobra cartões em dois gateways, Atlas e Boreal, e estorna o que cobrou. Este arquivo descreve como ele funciona hoje: Partes 1 (API, persistência e fila), 2 (gateways e cascata) e 3 (webhooks e estorno) do [desafio](../README.md). O uso de IA e o resumo das decisões estão em [DECISOES.md](../DECISOES.md).
+Serviço em Go que cobra cartões em dois gateways, Atlas e Boreal, estorna o que cobrou e renova assinaturas. Este arquivo descreve como ele funciona hoje: Partes 1 (API, persistência e fila), 2 (gateways e cascata), 3 (webhooks e estorno) e 4 (assinatura) do [desafio](../README.md). O uso de IA e o resumo das decisões estão em [DECISOES.md](../DECISOES.md).
 
 ## Como rodar
 
@@ -21,6 +21,11 @@ curl localhost:8080/v1/payments/<id>
 
 curl -i localhost:8080/v1/payments/<id>/refunds -H 'Idempotency-Key: estorno-1' -d '{"amount":500}'
 curl localhost:8080/v1/refunds/<id do estorno>
+
+curl -i localhost:8080/v1/subscriptions -H 'Idempotency-Key: assinatura-1' \
+  -d '{"amount":1050,"currency":"USD","cardToken":"tok_ok","customerRef":"cli_123","intervalDays":30}'
+curl localhost:8080/v1/subscriptions/<id da assinatura>
+curl localhost:8080/internal/run-renewals -d '{"now":"2027-01-15T12:00:00Z"}'
 ```
 
 Os cartões de teste estão em [simulador/README.md](../simulador/README.md).
@@ -33,6 +38,9 @@ Os cartões de teste estão em [simulador/README.md](../simulador/README.md).
 | `GET /v1/payments/{id}` | `200` com status, valores e tentativas. |
 | `POST /v1/payments/{id}/refunds` | `202` com `id` e `status`. Exige `Idempotency-Key`. |
 | `GET /v1/refunds/{id}` | `200` com `id`, `paymentId`, `status` e `amount`. |
+| `POST /v1/subscriptions` | `201` com a assinatura. Exige `Idempotency-Key`. |
+| `GET /v1/subscriptions/{id}` | `200` com `status`, `nextChargeAt` (`null` em `PAST_DUE`), `paymentIds`, valores e intervalo. |
+| `POST /internal/run-renewals` | `200` com `processed`, as assinaturas encontradas. Só existe com `RUN_RENEWALS_ENABLED=true`. |
 | `POST /webhooks/atlas` e `/webhooks/boreal` | `200` depois de gravar o efeito. |
 | `GET /healthz` | `200` se o servidor está no ar. Não testa o banco nem a fila. |
 
@@ -44,7 +52,7 @@ Os erros têm sempre o formato `{"error": {"code": "...", "message": "..."}}`:
 | `400` | `invalid_idempotency_key` | Chave ausente ou inválida |
 | `400` | `invalid_event` | Webhook assinado, mas ilegível |
 | `401` | `invalid_signature` | Assinatura do webhook ausente, errada ou vencida |
-| `404` | `payment_not_found`, `refund_not_found`, `unknown_gateway` | Não existe |
+| `404` | `payment_not_found`, `refund_not_found`, `subscription_not_found`, `unknown_gateway` | Não existe |
 | `409` | `idempotency_key_reused` | Mesma chave com outro pedido |
 | `409` | `payment_not_refundable` | O pagamento não foi capturado |
 | `422` | `insufficient_refund_balance` | O estorno passa do saldo disponível |
@@ -61,6 +69,7 @@ Os erros têm sempre o formato `{"error": {"code": "...", "message": "..."}}`:
 | `ATLAS_URL`, `ATLAS_KEY`, `BOREAL_URL`, `BOREAL_KEY` | worker | nenhum: sem eles o worker não sobe |
 | `WORKER_CONCURRENCY` | worker | `20` trabalhos ao mesmo tempo |
 | `ATLAS_WEBHOOK_SECRET`, `BOREAL_WEBHOOK_SECRET` | API | nenhum: sem eles a API não sobe |
+| `RUN_RENEWALS_ENABLED` | API | `false`. O [compose.yaml](../compose.yaml) local liga. |
 
 O endereço e as credenciais da AWS vêm das variáveis padrão do SDK, como `AWS_ENDPOINT_URL`. Os valores locais estão no [compose.yaml](../compose.yaml).
 
@@ -83,7 +92,7 @@ O estorno segue o mesmo caminho, na mesma fila, e termina em `SUCCEEDED` ou `FAI
 
 ## Fila e worker
 
-- **FIFO com um grupo por pagamento ou estorno:** um lento não segura os outros. A mensagem leva só o id, nunca o `cardToken`.
+- **FIFO com um grupo por pagamento, estorno ou assinatura:** um lento não segura os outros. A mensagem leva só o id, nunca o `cardToken`.
 - **Deduplicação:** o id inclui o vencimento. Repetir o mesmo envio não duplica a mensagem, e a republicação não é descartada. Ela só economiza trabalho: quem impede a cobrança dupla é o banco.
 - **Vagas:** cada worker só busca mensagens para as vagas livres.
 - **Tempos:** cada chamada ao gateway expira em 5 s, um processamento em 30 s, a posse em 40 s e a mensagem volta à fila em 60 s. Essa ordem garante que a posse vença antes de a mensagem voltar.
@@ -98,8 +107,9 @@ O estorno segue o mesmo caminho, na mesma fila, e termina em `SUCCEEDED` ou `FAI
 | `cmd/api`, `cmd/worker` | Os dois executáveis: só montam as peças |
 | `internal/payment` | Regras de pagamento: criação, cascata, processamento e confirmação por webhook |
 | `internal/refund` | Regras de estorno: pedido, processamento e contagem no saldo |
+| `internal/subscription` | Regras de assinatura: criação, ciclos, novas tentativas e renovação |
 | `internal/webhook` | Assinatura e efeito de cada evento |
-| `internal/work` | O que os dois têm em comum: vencimento, posse e republicação |
+| `internal/work` | O que os três têm em comum: vencimento, posse e republicação |
 | `internal/idempotency` | Chave e hash do pedido |
 | `internal/gateway` | Clientes do Atlas e do Boreal |
 | `internal/repository` | Leituras e escritas no DynamoDB |
@@ -118,6 +128,7 @@ Estes pedidos recebem `400` e nada é gravado:
 - **`amount` fora do intervalo:** inteiro em centavos, maior que zero e até 99.999.999.999.999, o máximo que o Boreal aceita.
 - **`currency` diferente de `USD`, `BRL`, `EUR` ou `GBP`:** o Boreal recebe o valor com duas casas decimais, e só entram moedas que usam duas.
 - **`cardToken` ou `customerRef` vazio, em branco ou com mais de 255 caracteres.**
+- **`intervalDays` fora de 1 a 3650**, na assinatura.
 
 ## Cascata de gateways
 
@@ -172,6 +183,35 @@ O webhook não diz qual pedido nosso ele confirma. Por isso ele só soma no sald
 
 O que resta de dúvida: se a resposta do Boreal se perder e alguém fizer no painel um estorno igual, o nosso é concluído com esse aviso. O saldo continua igual ao do gateway.
 
+## Assinaturas
+
+A assinatura não fala com gateway. A cada vencimento, ela abre um pagamento comum, que segue a mesma fila, a mesma cascata e os mesmos webhooks, e reage ao resultado.
+
+1. **Vencimento:** o sweeper acha a assinatura no `due-index` e a põe na fila. O worker grava juntos a cobrança do ciclo e o pagamento.
+2. **Cobrança:** o worker cobra o pagamento como qualquer outro.
+3. **Resultado:** ao concluir, o pagamento avisa a assinatura pela fila. Se o aviso se perder, ela confere sozinha: 1 minuto depois de abrir a cobrança e, dali em diante, a cada 2 minutos. Um webhook que aprova a cobrança também grava, na mesma transação, quando acordar a assinatura.
+
+| Resultado do pagamento | O que a assinatura faz |
+| --- | --- |
+| Capturado | Próximo ciclo em vencimento + `intervalDays`, não importa quando a cobrança rodou |
+| Saldo insuficiente ou `do_not_honor` | Tenta 24, 48 e 72 horas depois da primeira recusa. Falhando as três, `PAST_DUE` |
+| Cartão roubado | `PAST_DUE` na hora |
+| Outra recusa, ou gateways fora do ar | O mesmo calendário de novas tentativas |
+| `PROCESSING` ou `UNKNOWN` | Espera. Nunca abre outra cobrança no escuro |
+
+- **Um ciclo, um pagamento por tentativa:** o id do pagamento é fixo (`pay_<assinatura>-<ciclo>-<tentativa>`), e toda escrita exige que a assinatura não tenha mudado desde a leitura. Entre vários workers, só um avança.
+- **Aprovação atrasada:** se um pagamento recusado for aprovado depois por webhook, o ciclo está pago e a nova tentativa é cancelada. A transação que abre a tentativa também confere que as anteriores continuam recusadas. Se o ciclo estava em `PAST_DUE`, a assinatura volta a `ACTIVE`.
+- **Hora da recusa:** a hora em que a cobrança rodou mais o tempo que ela levou. Atrasos de menos de 1 minuto são ignorados, para as tentativas caírem em 24, 48 e 72 horas exatas.
+- **`nextChargeAt`** continua no vencimento atual enquanto a cobrança dele não termina.
+- **`PAST_DUE` é final:** não há rota para reativar nem trocar o cartão.
+- **Ciclos atrasados:** se o serviço ficar fora por mais de um ciclo, todos os vencidos são cobrados na volta, um de cada vez. O mesmo vale para as novas tentativas que já passaram da hora.
+
+### `POST /internal/run-renewals`
+
+Processa o que venceu até `now`, que pode ser no futuro, até o ano 9000. A resposta sai ao abrir as cobranças. O resultado vem do worker: consulte a assinatura. Se, depois dele, outro ciclo ou tentativa ainda vencer até `now`, segue sozinho. Para ver cada nova tentativa em separado, avance `now` um dia por vez.
+
+A rota não tem autenticação e cobra antes da hora. Fora do ambiente local, deixe-a desligada.
+
 ## Modelo de dados no DynamoDB
 
 Uma única tabela, `payments`, com chave `PK` + `SK` e cobrança por requisição. O serviço cria a tabela ao subir.
@@ -180,17 +220,19 @@ Uma única tabela, `payments`, com chave `PK` + `SK` e cobrança por requisiçã
 
 | Item | `PK` | `SK` | Atributos |
 | --- | --- | --- | --- |
-| Pagamento | `PAY#<id>` | `META` | `ID`, `Status`, `Amount`, `Currency`, `CardToken`, `CustomerRef`, `RefundedAmount`, `RefundCommitted`, `CreatedAt`, `DuePK`, `DueSK`, `LeaseToken`, `LeaseUntil` |
+| Pagamento | `PAY#<id>` | `META` | `ID`, `Status`, `Amount`, `Currency`, `CardToken`, `CustomerRef`, `RefundedAmount`, `RefundCommitted`, `CreatedAt`, `ConcludedAt`, `SubscriptionID`, `DuePK`, `DueSK`, `LeaseToken`, `LeaseUntil` |
 | Tentativa | `PAY#<id>` | `ATT#<n>`, com 4 dígitos | `ID`, `Gateway`, `Status`, `DeclineCode`, `ProviderReference`, `CreatedAt`, `SentAt`, `Accepted` |
 | Estorno | `PAY#<id>` | `REF#<id do estorno>` | `ID`, `PaymentID`, `Amount`, `Status`, `Gateway`, `ChargeReference`, `ProviderReference`, `CreatedAt`, `SentAt`, `KnownNotices`, `DuePK`, `DueSK`, `LeaseToken`, `LeaseUntil` |
 | Estorno contado | `PAY#<id>` | `PROV#<id no gateway>` | `Reference`, `Amount`, `RefundID` (vazio enquanto não tem dono, ou se feito no painel), `CreatedAt` |
+| Assinatura | `SUB#<id>` | `META` | `ID`, `Status`, `Amount`, `Currency`, `CardToken`, `CustomerRef`, `IntervalDays`, `NextChargeAt`, `Cycle`, `CycleDueAt`, `FirstDeclinedAt`, `Charging`, `RunUntil`, `CreatedAt`, `Version`, `DuePK`, `DueSK` |
+| Cobrança de assinatura | `SUB#<id>` | `CHG#<ciclo>#<tentativa>`, ciclo com 6 dígitos | `Cycle`, `Try`, `PaymentID`, `DueAt`, `OpenedAt` |
 | Idempotência | `IDEM#<escopo>#<chave>` | `META` | `Scope`, `Key`, `RequestHash`, `ResourceID`, `CreatedAt` |
 
 - Valores são inteiros em centavos. Datas são texto em UTC com largura fixa, para que a ordem alfabética seja a ordem do tempo.
 - As tentativas ficam na partição do pagamento, para que uma só consulta traga tudo. O id é fixo (`att_<pagamento>_<n>`) e serve de `Idempotency-Key` no Atlas e de `orderid` no Boreal.
 - O id do estorno contém o id do pagamento. Por isso `GET /v1/refunds/{id}` lê direto pela chave, sem índice.
 - `RefundCommitted` soma o já estornado e os estornos pendentes. `PARTIALLY_REFUNDED` e `REFUNDED` não são gravados: saem de `RefundedAmount` na leitura, para nunca se contradizerem.
-- O escopo (`payment` ou `refund`) permite usar a mesma chave em operações diferentes, como um pagamento e um estorno.
+- O escopo (`payment`, `refund` ou `subscription`) permite usar a mesma chave em operações diferentes, como um pagamento e um estorno.
 - `RequestHash` é o SHA-256 dos campos já decodificados: espaços e ordem do JSON não mudam o pedido.
 - As chaves de idempotência não expiram. A tabela cresce, mas uma repetição tardia nunca vira nova cobrança.
 
@@ -198,8 +240,8 @@ Uma única tabela, `payments`, com chave `PK` + `SK` e cobrança por requisiçã
 
 | Chave | Valor |
 | --- | --- |
-| `DuePK` | `DUE#<0 a 7>`, calculado do id do pagamento ou do estorno |
-| `DueSK` | quando ele deve voltar para a fila: 30 segundos após a criação, no fim da posse de um worker ou na próxima consulta de um resultado desconhecido |
+| `DuePK` | `DUE#<0 a 7>`, calculado do id do pagamento, do estorno ou da assinatura |
+| `DueSK` | quando ele deve voltar para a fila: 30 segundos após a criação, no fim da posse de um worker ou na próxima consulta de um resultado desconhecido. Na assinatura, o próximo vencimento ou a conferência de uma cobrança aberta |
 
 O índice permite achar, sem `Scan`, os pagamentos e estornos gravados que não chegaram à fila. Ele é esparso: só contém itens com `DuePK` e `DueSK`. As 8 partições evitam concentrar todas as criações em uma só, e em troca a busca precisa de 8 consultas. Ele projeta apenas as chaves. A cada 10 segundos, o sweeper consulta o índice, adia `DueSK` em 2 minutos e republica na fila.
 
@@ -212,7 +254,9 @@ O índice permite achar, sem `Scan`, os pagamentos e estornos gravados que não 
 | Estornos pendentes de um pagamento | Webhook de estorno e resposta perdida | `Query` em `PK = PAY#<id>`, prefixo `REF#` | Forte |
 | Avisos sem dono | Resposta perdida no Boreal | `Query` em `PK = PAY#<id>`, prefixo `PROV#` | Forte |
 | Dono de uma `Idempotency-Key` | Os `POST`, quando a chave já existe | `GetItem` em `IDEM#<escopo>#<chave>` | Forte |
-| Pagamentos e estornos parados | Republicação na fila | `Query` no `due-index`, por partição, com `DueSK <= agora` | Eventual |
+| Assinatura com as cobranças | `GET /v1/subscriptions/{id}`, repetição do `POST` e worker | `Query` em `PK = SUB#<id>` | Forte |
+| Assinaturas vencidas até uma data | `run-renewals` | `Query` no `due-index`, por partição, todas as páginas | Eventual |
+| Trabalho parado ou vencido | Republicação na fila | `Query` no `due-index`, por partição, com `DueSK <= agora` | Eventual |
 
 ### Escrita condicional e transação
 
@@ -243,7 +287,12 @@ O estorno mantém uma conta sempre verdadeira, `RefundCommitted` = estornado + p
 3. **Confirmação:** grava `PROV#<id no gateway>` com `attribute_not_exists`, soma `RefundedAmount` e, se for a resposta do gateway, conclui o estorno. Se o aviso já tinha contado o valor, só conclui e devolve a reserva. É essa condição que faz a resposta e os webhooks repetidos contarem uma vez.
 4. **Recusa:** grava `FAILED` e devolve a reserva, só com a posse.
 
-O webhook de cobrança aprovada grava `CAPTURED`, o resultado da tentativa e a retirada da posse em uma transação, só se o pagamento ainda não estiver capturado. O worker que perdeu a posse não consegue mais gravar nada nele.
+O webhook de cobrança aprovada grava `CAPTURED`, o resultado da tentativa e a retirada da posse em uma transação, só se o pagamento ainda não estiver capturado. O worker que perdeu a posse não consegue mais gravar nada nele. Se o pagamento for de uma assinatura, a transação também põe a assinatura no `due-index` e muda a `Version` dela.
+
+A assinatura não usa posse. Cada passo regrava o item só se `Version` ainda for a lida, e quem perde lê de novo:
+
+1. **Abrir a cobrança:** uma transação grava a assinatura, a cobrança e o pagamento, só se os pagamentos anteriores do ciclo continuarem `DECLINED`. Nunca há cobrança sem pagamento, nem o contrário.
+2. **Reagir ao resultado:** marca o próximo ciclo, a próxima tentativa ou `PAST_DUE`.
 
 ### Onde a leitura pode estar desatualizada
 
@@ -251,22 +300,25 @@ Só no `due-index`, que é um índice global e não aceita leitura forte. Por is
 
 ## Logs
 
-São em JSON, na saída padrão. Para seguir um pagamento, filtre pelo final do id, que também aparece no id das tentativas e dos estornos. O rastro da cobrança começa no worker: a API ainda não registra a criação do pagamento.
+São em JSON, na saída padrão. Para seguir um pagamento ou uma assinatura, filtre pelo final do id, que também aparece no id do que nasceu dele. O rastro da cobrança começa no worker: a API ainda não registra a criação do pagamento avulso.
 
 ```bash
 docker compose logs api worker | grep <id sem o prefixo pay_>
 ```
 
-O `cardToken`, o `customerRef`, as chaves e os segredos não são gravados. Três erros pedem ação de uma pessoa:
+O `cardToken`, o `customerRef`, as chaves e os segredos não são gravados. Quatro erros pedem ação de uma pessoa:
 
 | Mensagem | O que fazer |
 | --- | --- |
 | `cobrança em dobro` | Estornar no painel a cobrança que não vale para o pagamento |
 | `estorno do gateway atribuído a dois pedidos` | Conferir no painel se os dois estornos iguais do pagamento saíram, e fazer o que faltar |
 | `estorno sem confirmação` | Conferir no painel se o estorno saiu. Se não saiu, fazer por lá |
+| `cobrança de assinatura aprovada depois de recusada` | Conferir se o ciclo foi pago duas vezes. Se foi, estornar uma |
 
 ## Limitações conhecidas
 
 - **Webhook perdido:** se a API ficar fora até o gateway desistir de avisar, um estorno feito no painel não entra no saldo. O gateway ainda recusa o que passar do valor, e o nosso estorno termina em `FAILED`.
 - **Estorno do Boreal sem resposta e sem webhook:** depende de conferência manual.
+- **Relógios dos workers:** com mais de cerca de 30 s de diferença entre dois workers, um estorno do Boreal sem resposta pode ficar com o aviso de outro igual ainda em andamento e aparecer como `SUCCEEDED` sem ter saído.
+- **Muitas assinaturas vencendo juntas:** elas dividem o índice com os pagamentos parados, e cada varredura de um worker traz até 100 itens por partição, cerca de 80 por segundo. Um pico maior atrasa os dois.
 - **Sucesso cortado do Boreal:** se a aprovação chegar pela metade e a consulta negar a cobrança por mais de 2 minutos, o worker reenvia. Isso exige que o Boreal descumpra o contrato. No Atlas há proteção.

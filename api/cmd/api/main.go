@@ -19,6 +19,7 @@ import (
 	"desafio/api/internal/queue"
 	"desafio/api/internal/refund"
 	"desafio/api/internal/repository"
+	"desafio/api/internal/subscription"
 	"desafio/api/internal/webhook"
 )
 
@@ -50,12 +51,19 @@ func run(ctx context.Context, log *slog.Logger) error {
 	log.Info("infraestrutura pronta", "table", cfg.TableName, "queue", cfg.PaymentsQueue, "dlq", cfg.PaymentsDLQ)
 
 	publisher := queue.NewPublisher(res.SQS, res.QueueURL)
-	payments := payment.NewService(repository.NewPayments(res.DB, cfg.TableName), publisher, log)
+	paymentRepo := repository.NewPayments(res.DB, cfg.TableName)
+	payments := payment.NewService(paymentRepo, publisher, log)
+	subscriptionRepo := repository.NewSubscriptions(res.DB, cfg.TableName)
 	refundRepo := repository.NewRefunds(res.DB, cfg.TableName)
 	services := httpapi.Services{
-		Payments: payments,
-		Refunds:  refund.NewService(refundRepo, payments, publisher, log),
-		Webhooks: webhook.NewService(verifiers, payments, refund.NewLedger(refundRepo, log), log),
+		Payments:      payments,
+		Refunds:       refund.NewService(refundRepo, payments, publisher, log),
+		Webhooks:      webhook.NewService(verifiers, payments, refund.NewLedger(refundRepo, log), log),
+		Subscriptions: subscription.NewService(subscriptionRepo, publisher, log),
+	}
+	if cfg.RunRenewals {
+		services.Renewals = subscription.NewProcessor(subscriptionRepo, paymentRepo, publisher, log)
+		log.Warn("rota /internal/run-renewals ligada: ela cobra assinaturas antes da hora")
 	}
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

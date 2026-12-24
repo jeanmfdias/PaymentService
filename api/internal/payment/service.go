@@ -34,8 +34,9 @@ type Repository interface {
 	// Get devolve ErrNotFound se o pagamento não existir.
 	Get(ctx context.Context, id string) (Payment, error)
 	// ConfirmCapture grava a.Status e marca o pagamento como capturado, tirando a
-	// posse de quem a tiver. Devolve false se ele já estava capturado.
-	ConfirmCapture(ctx context.Context, paymentID string, a Attempt) (bool, error)
+	// posse de quem a tiver. Se ele for de uma assinatura, ela volta para a fila em
+	// wake, na mesma escrita. Devolve false se já estava capturado.
+	ConfirmCapture(ctx context.Context, p Payment, a Attempt, wake time.Time) (bool, error)
 	// Hasten muda o vencimento para next, se o pagamento estiver pendente e sem
 	// dono em now, e diz se conseguiu.
 	Hasten(ctx context.Context, paymentID string, now, next time.Time) (bool, error)
@@ -61,7 +62,8 @@ type CreateInput struct {
 	CustomerRef string `json:"customerRef"`
 }
 
-func (in CreateInput) validate() error {
+// Validate devolve ErrInvalid se o pedido não puder virar uma cobrança.
+func (in CreateInput) Validate() error {
 	switch {
 	case in.Amount <= 0 || in.Amount > maxAmount:
 		return fmt.Errorf("%w: amount deve estar entre 1 e %d", ErrInvalid, int64(maxAmount))
@@ -78,20 +80,11 @@ func (in CreateInput) validate() error {
 // Create registra o pagamento. A mesma chave com o mesmo pedido devolve o
 // pagamento original no estado atual; com outro pedido, ErrKeyReused.
 func (s *Service) Create(ctx context.Context, key string, in CreateInput) (Payment, error) {
-	if err := in.validate(); err != nil {
+	if err := in.Validate(); err != nil {
 		return Payment{}, err
 	}
 	now := work.Now(s.now)
-	p := Payment{
-		ID:           IDPrefix + rand.Text(),
-		Status:       StatusProcessing,
-		Amount:       in.Amount,
-		Currency:     in.Currency,
-		CardToken:    in.CardToken,
-		CustomerRef:  in.CustomerRef,
-		CreatedAt:    now,
-		NextActionAt: now.Add(work.DispatchGrace),
-	}
+	p := New(IDPrefix+rand.Text(), in, now)
 	rec, err := idempotency.NewRecord(idempotencyScope, key, p.ID, in, now)
 	if err != nil {
 		return Payment{}, err

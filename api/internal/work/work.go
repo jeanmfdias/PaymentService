@@ -1,5 +1,5 @@
-// Package work reúne o que pagamentos e estornos têm em comum como trabalho
-// pendente: vencimento, posse por um worker e volta para a fila.
+// Package work reúne o que pagamentos, estornos e assinaturas têm em comum como
+// trabalho pendente: vencimento, posse por um worker e volta para a fila.
 package work
 
 import (
@@ -35,8 +35,8 @@ const (
 // um webhook o concluiu.
 var ErrLeaseLost = errors.New("o trabalho não é mais deste worker")
 
-// Due é um pagamento ou estorno pendente e o momento em que ele vence. O prefixo
-// do ID diz qual dos dois.
+// Due é um trabalho pendente e o momento em que ele vence. O prefixo do ID diz se
+// é pagamento, estorno ou assinatura.
 type Due struct {
 	ID string
 	At time.Time

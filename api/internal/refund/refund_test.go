@@ -127,7 +127,7 @@ func (w *world) captured(key string, amount int64) string {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := payment.NewProcessor(w.charges, payment.Cascade{approving{}}, quiet).Process(w.ctx, p.ID); err != nil {
+	if err := payment.NewProcessor(w.charges, payment.Cascade{approving{}}, nil, quiet).Process(w.ctx, p.ID); err != nil {
 		w.t.Fatal(err)
 	}
 	return p.ID

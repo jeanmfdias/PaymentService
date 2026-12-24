@@ -22,6 +22,8 @@ type Config struct {
 	WebhookSecrets map[string]string
 	// WorkerConcurrency é quantos pagamentos um worker processa ao mesmo tempo.
 	WorkerConcurrency int
+	// RunRenewals liga a rota POST /internal/run-renewals.
+	RunRenewals bool
 }
 
 // Gateway é a configuração de um gateway: ATLAS_URL e ATLAS_KEY, por exemplo.
@@ -56,6 +58,9 @@ func Load() (Config, error) {
 	var err error
 	if cfg.WorkerConcurrency, err = strconv.Atoi(env("WORKER_CONCURRENCY", "20")); err != nil || cfg.WorkerConcurrency < 1 {
 		return Config{}, fmt.Errorf("WORKER_CONCURRENCY deve ser um inteiro positivo")
+	}
+	if cfg.RunRenewals, err = strconv.ParseBool(env("RUN_RENEWALS_ENABLED", "false")); err != nil {
+		return Config{}, fmt.Errorf("RUN_RENEWALS_ENABLED deve ser true ou false")
 	}
 	return cfg, nil
 }

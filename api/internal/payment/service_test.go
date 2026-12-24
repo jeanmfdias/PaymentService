@@ -17,11 +17,11 @@ func TestFieldLimitCountsCharacters(t *testing.T) {
 	} {
 		in := CreateInput{Amount: 1, Currency: "USD", CardToken: "tok_ok", CustomerRef: "cli_1"}
 		set(&in, strings.Repeat("ã", 255))
-		if err := in.validate(); err != nil {
+		if err := in.Validate(); err != nil {
 			t.Errorf("%s com 255 caracteres: %v", name, err)
 		}
 		set(&in, strings.Repeat("ã", 256))
-		if err := in.validate(); !errors.Is(err, ErrInvalid) {
+		if err := in.Validate(); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s com 256 caracteres: erro = %v, esperava ErrInvalid", name, err)
 		}
 	}

@@ -41,7 +41,7 @@ func (g *scriptedGateway) Lookup(context.Context, string) payment.ChargeResult {
 
 func processAt(ctx context.Context, t *testing.T, repo *repository.Payments, g payment.Gateway, id string, at time.Time) payment.Payment {
 	t.Helper()
-	proc := payment.NewProcessor(repo, payment.Cascade{g}, quiet)
+	proc := payment.NewProcessor(repo, payment.Cascade{g}, nil, quiet)
 	proc.SetClock(func() time.Time { return at })
 	if err := proc.Process(ctx, id); err != nil {
 		t.Fatal(err)

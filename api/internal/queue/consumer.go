@@ -18,7 +18,7 @@ const (
 	receiveTimeout     = 8 * time.Second
 )
 
-// Message é uma mensagem recebida: o id de um pagamento ou estorno, e o Receipt,
+// Message é uma mensagem recebida: o id de um trabalho, e o Receipt,
 // que serve para apagá-la.
 type Message struct {
 	ID      string
@@ -48,12 +48,14 @@ func (c *Consumer) Receive(ctx context.Context, limit int) ([]Message, error) {
 	messages := make([]Message, 0, len(out.Messages))
 	for _, m := range out.Messages {
 		var body WorkMessage
-		if err := json.Unmarshal([]byte(aws.ToString(m.Body)), &body); err != nil || (body.PaymentID == "") == (body.RefundID == "") {
+		err := json.Unmarshal([]byte(aws.ToString(m.Body)), &body)
+		id, ok := body.id()
+		if err != nil || !ok {
 			// Sem apagar: depois de algumas entregas a SQS a leva para a DLQ.
 			c.log.ErrorContext(ctx, "mensagem ilegível", "messageId", aws.ToString(m.MessageId))
 			continue
 		}
-		messages = append(messages, Message{ID: body.PaymentID + body.RefundID, Receipt: aws.ToString(m.ReceiptHandle)})
+		messages = append(messages, Message{ID: id, Receipt: aws.ToString(m.ReceiptHandle)})
 	}
 	return messages, nil
 }

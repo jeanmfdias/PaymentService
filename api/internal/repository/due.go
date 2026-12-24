@@ -13,6 +13,7 @@ import (
 
 	"desafio/api/internal/infra"
 	"desafio/api/internal/refund"
+	"desafio/api/internal/subscription"
 	"desafio/api/internal/work"
 )
 
@@ -22,10 +23,13 @@ const duePageSize = 100
 
 var _ work.DueRepository = (*Payments)(nil)
 
-// workKey acha o item de um pagamento ou estorno a partir do id.
+// workKey acha o item de um pagamento, estorno ou assinatura a partir do id.
 func workKey(id string) map[string]types.AttributeValue {
 	if paymentID, ok := refund.PaymentIDOf(id); ok {
 		return itemKey(paymentPK(paymentID), refundSK(id))
+	}
+	if strings.HasPrefix(id, subscription.IDPrefix) {
+		return itemKey(subscriptionPK(id), metaSK)
 	}
 	return itemKey(paymentPK(id), metaSK)
 }
@@ -35,7 +39,7 @@ func workID(pk, sk string) string {
 	if id, ok := strings.CutPrefix(sk, refundPrefix); ok {
 		return id
 	}
-	return strings.TrimPrefix(pk, paymentPrefix)
+	return strings.TrimPrefix(strings.TrimPrefix(pk, paymentPrefix), subscriptionPrefix)
 }
 
 // ListDue devolve os vencidos até until, dos mais antigos para os mais novos em
@@ -43,16 +47,9 @@ func workID(pk, sk string) string {
 func (r *store) ListDue(ctx context.Context, until time.Time) ([]work.Due, error) {
 	var due []work.Due
 	for shard := range DueShards {
-		out, err := r.db.Query(ctx, &dynamodb.QueryInput{
-			TableName:              &r.table,
-			IndexName:              aws.String(infra.DueIndex),
-			KeyConditionExpression: aws.String(infra.AttrDuePK + " = :pk AND " + infra.AttrDueSK + " <= :until"),
-			ExpressionAttributeValues: map[string]types.AttributeValue{
-				":pk":    &types.AttributeValueMemberS{Value: dueShardPK(shard)},
-				":until": &types.AttributeValueMemberS{Value: formatTime(until)},
-			},
-			Limit: aws.Int32(duePageSize),
-		})
+		in := r.dueQuery(shard, until)
+		in.Limit = aws.Int32(duePageSize)
+		out, err := r.db.Query(ctx, in)
 		if err != nil {
 			return nil, fmt.Errorf("buscar trabalho vencido: %w", err)
 		}
@@ -69,6 +66,17 @@ func (r *store) ListDue(ctx context.Context, until time.Time) ([]work.Due, error
 		}
 	}
 	return due, nil
+}
+
+func (r *store) dueQuery(shard int, until time.Time) *dynamodb.QueryInput {
+	return &dynamodb.QueryInput{
+		TableName:              &r.table,
+		IndexName:              aws.String(infra.DueIndex),
+		KeyConditionExpression: aws.String(infra.AttrDuePK + " = :pk AND " + infra.AttrDueSK + " <= :until"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pk": str(dueShardPK(shard)), ":until": str(formatTime(until)),
+		},
+	}
 }
 
 // PostponeDue adia o vencimento, se ele ainda for o que foi lido. Devolve false

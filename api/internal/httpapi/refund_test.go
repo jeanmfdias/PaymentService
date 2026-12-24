@@ -21,6 +21,7 @@ import (
 	"desafio/api/internal/payment"
 	"desafio/api/internal/refund"
 	"desafio/api/internal/repository"
+	"desafio/api/internal/subscription"
 	"desafio/api/internal/webhook"
 )
 
@@ -35,9 +36,10 @@ func newRouter(t *testing.T, db *dynamodb.Client, table string) http.Handler {
 	refunds := repository.NewRefunds(db, table)
 	payments := payment.NewService(repository.NewPayments(db, table), nopPublisher{}, quiet)
 	return NewRouter(quiet, Services{
-		Payments: payments,
-		Refunds:  refund.NewService(refunds, payments, nopPublisher{}, quiet),
-		Webhooks: webhook.NewService(verifiers, payments, refund.NewLedger(refunds, quiet), quiet),
+		Payments:      payments,
+		Refunds:       refund.NewService(refunds, payments, nopPublisher{}, quiet),
+		Subscriptions: subscription.NewService(repository.NewSubscriptions(db, table), nopPublisher{}, quiet),
+		Webhooks:      webhook.NewService(verifiers, payments, refund.NewLedger(refunds, quiet), quiet),
 	})
 }
 
@@ -63,7 +65,7 @@ func newUnknownPayment(t *testing.T, gateway string) (http.Handler, string) {
 	}
 	api := newRouter(t, db, table)
 	id := createdID(t, do(api, "POST", "/v1/payments", "k", validBody))
-	if err := payment.NewProcessor(repository.NewPayments(db, table), payment.Cascade{silent{name: gateway}}, quiet).Process(ctx, id); err != nil {
+	if err := payment.NewProcessor(repository.NewPayments(db, table), payment.Cascade{silent{name: gateway}}, nil, quiet).Process(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	return api, id

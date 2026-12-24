@@ -11,21 +11,32 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 
 	"desafio/api/internal/refund"
+	"desafio/api/internal/subscription"
 	"desafio/api/internal/work"
 )
 
-// WorkMessage leva só o id do pagamento ou do estorno: o estado é sempre lido no
+// WorkMessage leva só o id do pagamento, do estorno ou da assinatura: o estado é sempre lido no
 // banco, e o cardToken não passa pela fila.
 type WorkMessage struct {
-	PaymentID string `json:"paymentId,omitempty"`
-	RefundID  string `json:"refundId,omitempty"`
+	PaymentID      string `json:"paymentId,omitempty"`
+	RefundID       string `json:"refundId,omitempty"`
+	SubscriptionID string `json:"subscriptionId,omitempty"`
 }
 
 func newMessage(id string) WorkMessage {
 	if strings.HasPrefix(id, refund.IDPrefix) {
 		return WorkMessage{RefundID: id}
 	}
+	if strings.HasPrefix(id, subscription.IDPrefix) {
+		return WorkMessage{SubscriptionID: id}
+	}
 	return WorkMessage{PaymentID: id}
+}
+
+// id é falso se a mensagem não tiver exatamente um id.
+func (m WorkMessage) id() (string, bool) {
+	id := m.PaymentID + m.RefundID + m.SubscriptionID
+	return id, id != "" && (id == m.PaymentID || id == m.RefundID || id == m.SubscriptionID)
 }
 
 type Publisher struct {
@@ -39,7 +50,7 @@ func NewPublisher(client *sqs.Client, url string) *Publisher {
 	return &Publisher{client: client, url: url}
 }
 
-// Publish usa um grupo por pagamento ou estorno, para que um lento não segure os outros.
+// Publish usa um grupo por pagamento, estorno ou assinatura, para que um lento não segure os outros.
 // O id de deduplicação inclui o vencimento: repetir o mesmo envio não duplica a
 // mensagem, mas a republicação, que tem outro vencimento, não é descartada.
 func (p *Publisher) Publish(ctx context.Context, due work.Due) error {

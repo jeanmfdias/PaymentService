@@ -43,7 +43,7 @@ func newPayment(t *testing.T, card string) (context.Context, *repository.Payment
 
 // processLater processa como um worker que chega depois de a posse vencer.
 func processLater(ctx context.Context, repo payment.ProcessRepository, g payment.Gateway, id string) error {
-	proc := payment.NewProcessor(repo, payment.Cascade{g}, quiet)
+	proc := payment.NewProcessor(repo, payment.Cascade{g}, nil, quiet)
 	proc.SetClock(func() time.Time { return time.Now().Add(time.Minute) })
 	return proc.Process(ctx, id)
 }
@@ -92,6 +92,10 @@ func expect(ctx context.Context, t *testing.T, repo *repository.Payments, p paym
 	if final != got.NextActionAt.IsZero() {
 		t.Fatalf("status %s com próximo vencimento %v", got.Status, got.NextActionAt)
 	}
+	// A hora do resultado decide quando uma assinatura tenta de novo.
+	if final == got.ConcludedAt.IsZero() {
+		t.Fatalf("status %s concluído em %v", got.Status, got.ConcludedAt)
+	}
 	if n := charged(t, p); n != charges {
 		t.Fatalf("%d cobranças no simulador, esperava %d", n, charges)
 	}
@@ -116,7 +120,7 @@ func TestProcessResults(t *testing.T) {
 			t.Parallel()
 			atlas := newAtlas(t)
 			ctx, repo, p := newPayment(t, card)
-			if err := payment.NewProcessor(repo, payment.Cascade{atlas}, quiet).Process(ctx, p.ID); err != nil {
+			if err := payment.NewProcessor(repo, payment.Cascade{atlas}, nil, quiet).Process(ctx, p.ID); err != nil {
 				t.Fatal(err)
 			}
 			a := expect(ctx, t, repo, p, tc.status, tc.attempt, tc.charges)
@@ -144,7 +148,7 @@ func TestSimultaneousWorkersChargeOnce(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-begin
-			if err := payment.NewProcessor(repo, payment.Cascade{atlas}, quiet).Process(ctx, p.ID); err != nil {
+			if err := payment.NewProcessor(repo, payment.Cascade{atlas}, nil, quiet).Process(ctx, p.ID); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -175,7 +179,7 @@ func TestCrashAroundCharge(t *testing.T) {
 		t.Parallel()
 		atlas := newAtlas(t)
 		ctx, repo, p := newPayment(t, "tok_ok")
-		if err := payment.NewProcessor(crashingRepository{repo}, payment.Cascade{atlas}, quiet).Process(ctx, p.ID); !errors.Is(err, errCrash) {
+		if err := payment.NewProcessor(crashingRepository{repo}, payment.Cascade{atlas}, nil, quiet).Process(ctx, p.ID); !errors.Is(err, errCrash) {
 			t.Fatal(err)
 		}
 		expect(ctx, t, repo, p, payment.StatusProcessing, payment.AttemptSending, 1)
@@ -188,7 +192,7 @@ func TestCrashAroundCharge(t *testing.T) {
 		t.Parallel()
 		atlas := newAtlas(t)
 		ctx, repo, p := newPayment(t, "tok_ok")
-		if err := payment.NewProcessor(crashingRepository{repo}, payment.Cascade{deadGateway{atlas}}, quiet).Process(ctx, p.ID); !errors.Is(err, errCrash) {
+		if err := payment.NewProcessor(crashingRepository{repo}, payment.Cascade{deadGateway{atlas}}, nil, quiet).Process(ctx, p.ID); !errors.Is(err, errCrash) {
 			t.Fatal(err)
 		}
 		expect(ctx, t, repo, p, payment.StatusProcessing, payment.AttemptSending, 0)
@@ -217,7 +221,7 @@ func TestFrozenWorkerDoesNotChargeAgain(t *testing.T) {
 	ctx, repo, p := newPayment(t, "tok_ok")
 	g := frozenGateway{atlas, make(chan struct{}), make(chan struct{})}
 	result := make(chan error, 1)
-	go func() { result <- payment.NewProcessor(repo, payment.Cascade{g}, quiet).Process(ctx, p.ID) }()
+	go func() { result <- payment.NewProcessor(repo, payment.Cascade{g}, nil, quiet).Process(ctx, p.ID) }()
 	select {
 	case <-g.frozen:
 	case err := <-result:
@@ -242,7 +246,7 @@ func TestTimeoutIsResolvedWithoutSecondCharge(t *testing.T) {
 			t.Parallel()
 			atlas := newAtlas(t)
 			ctx, repo, p := newPayment(t, card)
-			if err := payment.NewProcessor(repo, payment.Cascade{atlas}, quiet).Process(ctx, p.ID); err != nil {
+			if err := payment.NewProcessor(repo, payment.Cascade{atlas}, nil, quiet).Process(ctx, p.ID); err != nil {
 				t.Fatal(err)
 			}
 			expect(ctx, t, repo, p, payment.StatusUnknown, payment.AttemptUnknown, before)
@@ -258,7 +262,7 @@ func TestPendingChargeIsResolved(t *testing.T) {
 	t.Parallel()
 	atlas := newAtlas(t)
 	ctx, repo, p := newPayment(t, "tok_so_webhook")
-	if err := payment.NewProcessor(repo, payment.Cascade{atlas}, quiet).Process(ctx, p.ID); err != nil {
+	if err := payment.NewProcessor(repo, payment.Cascade{atlas}, nil, quiet).Process(ctx, p.ID); err != nil {
 		t.Fatal(err)
 	}
 	expect(ctx, t, repo, p, payment.StatusProcessing, payment.AttemptPending, 1)

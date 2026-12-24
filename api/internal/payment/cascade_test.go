@@ -25,7 +25,7 @@ func newBoreal(t *testing.T) *gateway.Boreal {
 
 // run processa como um worker que chega offset depois de agora.
 func run(ctx context.Context, repo payment.ProcessRepository, cascade payment.Cascade, id string, offset time.Duration) error {
-	proc := payment.NewProcessor(repo, cascade, quiet)
+	proc := payment.NewProcessor(repo, cascade, nil, quiet)
 	proc.SetClock(func() time.Time { return time.Now().Add(offset) })
 	return proc.Process(ctx, id)
 }
@@ -233,7 +233,7 @@ func TestWorkerWithExpiredLeaseDoesNotSend(t *testing.T) {
 	ctx, repo, p := newPayment(t, "tok_ok")
 	g := &scriptedGateway{name: "boreal", repeats: true, charge: payment.OutcomeApproved, reference: "bo_1"}
 	now := time.Now()
-	proc := payment.NewProcessor(slowRepository{repo, func() { now = now.Add(time.Minute) }}, payment.Cascade{g}, quiet)
+	proc := payment.NewProcessor(slowRepository{repo, func() { now = now.Add(time.Minute) }}, payment.Cascade{g}, nil, quiet)
 	proc.SetClock(func() time.Time { return now })
 	if err := proc.Process(ctx, p.ID); !errors.Is(err, work.ErrLeaseLost) {
 		t.Fatalf("erro = %v, esperava ErrLeaseLost", err)

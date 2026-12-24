@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"desafio/api/internal/work"
 )
 
 type Status string
@@ -38,6 +40,17 @@ type Payment struct {
 	// NextActionAt é quando o pagamento passa a ser considerado parado e deve
 	// voltar para a fila. Zero significa que não há nada pendente.
 	NextActionAt time.Time
+	// ConcludedAt é quando o worker chegou ao resultado final. Zero se quem
+	// concluiu foi um webhook.
+	ConcludedAt time.Time
+	// SubscriptionID é a assinatura que abriu o pagamento, se houver.
+	SubscriptionID string
+}
+
+// New monta um pagamento a cobrar. O pedido já deve ter sido validado.
+func New(id string, in CreateInput, now time.Time) Payment {
+	return Payment{ID: id, Status: StatusProcessing, Amount: in.Amount, Currency: in.Currency, CardToken: in.CardToken,
+		CustomerRef: in.CustomerRef, CreatedAt: now, NextActionAt: now.Add(work.DispatchGrace)}
 }
 
 type AttemptStatus string

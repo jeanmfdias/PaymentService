@@ -29,14 +29,16 @@ type ProcessRepository interface {
 
 // Processor cobra os pagamentos que chegam pela fila.
 type Processor struct {
-	repo    ProcessRepository
-	cascade Cascade
-	log     *slog.Logger
-	now     func() time.Time
+	repo      ProcessRepository
+	cascade   Cascade
+	publisher work.Publisher
+	log       *slog.Logger
+	now       func() time.Time
 }
 
-func NewProcessor(repo ProcessRepository, cascade Cascade, log *slog.Logger) *Processor {
-	return &Processor{repo: repo, cascade: cascade, log: log, now: time.Now}
+// NewProcessor usa publisher só para avisar a assinatura dona do pagamento.
+func NewProcessor(repo ProcessRepository, cascade Cascade, publisher work.Publisher, log *slog.Logger) *Processor {
+	return &Processor{repo: repo, cascade: cascade, publisher: publisher, log: log, now: time.Now}
 }
 
 // Process avança um pagamento. Pode ser chamado várias vezes, e ao mesmo tempo,
@@ -190,11 +192,17 @@ func (s *Processor) conclude(ctx context.Context, lease work.Lease, p Payment, a
 	default:
 		p.NextActionAt = work.RecheckAt(a.CreatedAt, s.clock())
 	}
+	if p.NextActionAt.IsZero() {
+		p.ConcludedAt = s.clock()
+	}
 	a = a.with(result)
 	if err := s.repo.SaveOutcome(ctx, lease, p, a); err != nil {
 		return err
 	}
 	s.log.InfoContext(ctx, "pagamento atualizado", "paymentId", p.ID, "status", p.Status)
+	if p.NextActionAt.IsZero() {
+		notifySubscription(ctx, s.publisher, s.log, p, p.ConcludedAt)
+	}
 	return nil
 }
 

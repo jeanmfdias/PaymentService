@@ -1,5 +1,5 @@
-// Comando worker: consome a fila de pagamentos e estornos e republica os que
-// pararam.
+// Comando worker: consome a fila de pagamentos, estornos e assinaturas e republica
+// os que venceram.
 package main
 
 import (
@@ -19,6 +19,7 @@ import (
 	"desafio/api/internal/queue"
 	"desafio/api/internal/refund"
 	"desafio/api/internal/repository"
+	"desafio/api/internal/subscription"
 	"desafio/api/internal/work"
 	"desafio/api/internal/worker"
 )
@@ -51,12 +52,14 @@ func run(ctx context.Context, log *slog.Logger) error {
 
 	repo := repository.NewPayments(res.DB, cfg.TableName)
 	refundRepo := repository.NewRefunds(res.DB, cfg.TableName)
+	publisher := queue.NewPublisher(res.SQS, res.QueueURL)
 	router := worker.Router{
-		payment.IDPrefix: payment.NewProcessor(repo, cascade, log),
-		refund.IDPrefix:  refund.NewProcessor(refundRepo, refund.NewLedger(refundRepo, log), refunders, log),
+		payment.IDPrefix:      payment.NewProcessor(repo, cascade, publisher, log),
+		refund.IDPrefix:       refund.NewProcessor(refundRepo, refund.NewLedger(refundRepo, log), refunders, log),
+		subscription.IDPrefix: subscription.NewProcessor(repository.NewSubscriptions(res.DB, cfg.TableName), repo, publisher, log),
 	}
 	consumer := worker.NewConsumer(log, queue.NewConsumer(res.SQS, res.QueueURL, log), router, cfg.WorkerConcurrency, work.ProcessTimeout)
-	sweeper := worker.NewSweeper(log, work.NewRedispatcher(repo, queue.NewPublisher(res.SQS, res.QueueURL)), sweepInterval)
+	sweeper := worker.NewSweeper(log, work.NewRedispatcher(repo, publisher), sweepInterval)
 
 	log.Info("worker no ar", "queue", cfg.PaymentsQueue, "concurrency", cfg.WorkerConcurrency)
 	var running sync.WaitGroup
