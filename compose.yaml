@@ -83,3 +83,19 @@ services:
     depends_on:
       localstack: { condition: service_healthy }
       simulador: { condition: service_started }
+
+  # Testes do módulo da raiz: legado/ e simulador/. Não precisam dos outros serviços.
+  testes-raiz:
+    profiles: ["testes"]
+    image: golang:1.24-bookworm
+    working_dir: /src
+    volumes: [".:/src:ro"]
+    command: ["go", "test", "-race", "-count=1", "./..."]
+
+  # Regras em api/.golangci.yml: docker compose run --rm lint
+  lint:
+    profiles: ["testes"]
+    image: golangci/golangci-lint:v2.1.6
+    working_dir: /src
+    volumes: ["./api:/src:ro"]
+    command: ["golangci-lint", "run", "./..."]

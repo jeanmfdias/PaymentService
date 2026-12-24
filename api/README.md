@@ -10,6 +10,8 @@ Tudo roda pelo Docker, a partir da raiz do repositório.
 | --- | --- |
 | Subir tudo | `docker compose up --build` |
 | Rodar os testes, com `-race` | `docker compose run --rm --build testes` |
+| Rodar os testes de `legado/` e `simulador/`, com `-race` | `docker compose run --rm testes-raiz` |
+| Rodar o lint | `docker compose run --rm lint` |
 | Rodar com dois workers | `docker compose up --build --scale worker=2` |
 
 A API responde em `localhost:8080`. A API e o worker criam a tabela e as filas ao subir, em qualquer ordem. O LocalStack e o simulador guardam tudo em memória: se reiniciar um, reinicie o outro, porque o simulador recomeça a numerar as cobranças.
@@ -118,6 +120,8 @@ O estorno segue o mesmo caminho, na mesma fila, e termina em `SUCCEEDED` ou `FAI
 | `internal/httpapi` | Rotas, leitura do JSON e tradução de erros |
 | `internal/logging` | Destino dos logs |
 | `internal/infra`, `internal/config` | Criação da tabela e das filas, e variáveis de ambiente |
+
+O CI, em [.github/workflows/ci.yml](../.github/workflows/ci.yml), roda o lint e as duas suítes a cada push, com os mesmos comandos do compose. As regras do lint estão em [.golangci.yml](.golangci.yml).
 
 Os testes ficam ao lado do código. Os de concorrência rodam contra o DynamoDB do LocalStack, e os da cascata usam o simulador.
 

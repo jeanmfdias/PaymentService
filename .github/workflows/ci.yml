@@ -1,0 +1,39 @@
+name: CI
+
+on: [push]
+
+permissions:
+  contents: read
+
+# Um push novo na mesma branch cancela a execução anterior.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Cada passo é um comando do compose, igual ao que se roda na máquina local.
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose run --rm lint
+
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testes da API, com -race, LocalStack e simulador
+        run: docker compose run --rm --build testes
+      - name: Logs do LocalStack e do simulador
+        if: failure()
+        run: docker compose logs localstack simulador
+
+  testes-raiz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testes do legado e do simulador, com -race
+        run: docker compose run --rm testes-raiz

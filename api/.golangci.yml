@@ -1,0 +1,20 @@
+version: "2"
+
+linters:
+  # O padrão já traz errcheck, govet, ineffassign, staticcheck e unused.
+  default: standard
+  enable:
+    - bodyclose # resposta HTTP sem fechar: vazaria conexões com os gateways
+    - errorlint # comparar erro com == ignora erros embrulhados com %w
+    - unconvert
+  exclusions:
+    # Não exige conferir o erro de Close e Fprint, em que não há o que fazer.
+    presets: [std-error-handling]
+
+formatters:
+  enable: [gofmt]
+
+issues:
+  # Mostra tudo de uma vez, sem cortar os repetidos.
+  max-issues-per-linter: 0
+  max-same-issues: 0

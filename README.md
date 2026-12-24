@@ -16,3 +16,12 @@ Arquivo do [Desafio](DESAFIO.md)
 `docker compose up --build`
 
 Rodar os testes `docker compose run --rm --build testes`
+
+## CI
+
+| Etapa | Comando |
+| --- | --- |
+| Lint | `docker compose run --rm lint` |
+| Testes da API, com `-race`, LocalStack e simulador | `docker compose run --rm --build testes` |
+| Testes de legado/ e simulador/, com -race | `docker compose run --rm testes-raiz` |
+
