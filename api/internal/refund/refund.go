@@ -44,7 +44,11 @@ type Refund struct {
 	CreatedAt         time.Time
 	// SentAt é o último envio que pode ter tido efeito. Zero significa que é
 	// certo que o gateway não estornou.
-	SentAt       time.Time
+	SentAt time.Time
+	// KnownNotices são os avisos sem dono que já existiam antes do envio, e por
+	// isso não podem ser dele. Só usado se o gateway não aceita reenvio. Nil
+	// significa que o envio é de uma versão que não gravava a lista.
+	KnownNotices []string
 	NextActionAt time.Time
 }
 

@@ -11,13 +11,19 @@ import (
 
 // O limite é de caracteres, e não de bytes: um nome com acento usa mais bytes.
 func TestFieldLimitCountsCharacters(t *testing.T) {
-	in := CreateInput{Amount: 1, Currency: "USD", CardToken: "tok_ok", CustomerRef: strings.Repeat("ã", 255)}
-	if err := in.validate(); err != nil {
-		t.Errorf("255 caracteres com acento: %v", err)
-	}
-	in.CustomerRef += "ã"
-	if err := in.validate(); !errors.Is(err, ErrInvalid) {
-		t.Errorf("256 caracteres: erro = %v, esperava ErrInvalid", err)
+	for name, set := range map[string]func(*CreateInput, string){
+		"cardToken":   func(in *CreateInput, v string) { in.CardToken = v },
+		"customerRef": func(in *CreateInput, v string) { in.CustomerRef = v },
+	} {
+		in := CreateInput{Amount: 1, Currency: "USD", CardToken: "tok_ok", CustomerRef: "cli_1"}
+		set(&in, strings.Repeat("ã", 255))
+		if err := in.validate(); err != nil {
+			t.Errorf("%s com 255 caracteres: %v", name, err)
+		}
+		set(&in, strings.Repeat("ã", 256))
+		if err := in.validate(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s com 256 caracteres: erro = %v, esperava ErrInvalid", name, err)
+		}
 	}
 }
 

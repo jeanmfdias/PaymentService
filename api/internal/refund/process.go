@@ -20,8 +20,8 @@ const stuckAfter = 5 * time.Minute
 type ProcessRepository interface {
 	Claim(ctx context.Context, lease work.Lease, now time.Time) (bool, error)
 	Get(ctx context.Context, id string) (Refund, error)
-	// MarkSent grava o envio antes da chamada ao gateway.
-	MarkSent(ctx context.Context, lease work.Lease, at time.Time) error
+	// MarkSent grava SentAt e KnownNotices antes da chamada ao gateway.
+	MarkSent(ctx context.Context, lease work.Lease, r Refund) error
 	// Postpone grava SentAt e o próximo vencimento, e encerra a posse.
 	Postpone(ctx context.Context, lease work.Lease, r Refund) error
 	// Fail conclui o estorno como FAILED e devolve a reserva ao saldo.
@@ -84,8 +84,15 @@ func (s *Processor) advance(ctx context.Context, lease work.Lease, r Refund) err
 		return s.wait(ctx, lease, r)
 	}
 
+	if !g.Idempotent() {
+		known, err := s.ledger.unclaimedReferences(ctx, r.PaymentID)
+		if err != nil {
+			return err
+		}
+		r.KnownNotices = known
+	}
 	r.SentAt = work.Now(s.now)
-	if err := s.repo.MarkSent(ctx, lease, r.SentAt); err != nil {
+	if err := s.repo.MarkSent(ctx, lease, r); err != nil {
 		return err
 	}
 	// Mesmo que este worker congele aqui e perca a posse, enviar é seguro: o

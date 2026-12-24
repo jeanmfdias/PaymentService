@@ -50,7 +50,8 @@ type refundItem struct {
 	ChargeReference   string
 	ProviderReference string `dynamodbav:",omitempty"`
 	CreatedAt         string
-	SentAt            string `dynamodbav:",omitempty"`
+	SentAt            string   `dynamodbav:",omitempty"`
+	KnownNotices      []string `dynamodbav:",omitempty"`
 }
 
 // confirmationItem existe para cada estorno do gateway já contado no total.
@@ -209,6 +210,21 @@ func (r *Refunds) Settle(ctx context.Context, refundID string, c refund.Confirma
 	return nil
 }
 
+func (r *Refunds) Finish(ctx context.Context, refundID string, c refund.Confirmation) error {
+	paymentID, _ := refund.PaymentIDOf(refundID)
+	err := r.transact(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+		r.finish(refundID, c),
+		r.release(refund.Refund{PaymentID: paymentID, Amount: c.Amount}),
+	}})
+	if cancelledBy(err, 0, "ConditionalCheckFailed") {
+		return refund.ErrNotPending
+	}
+	if err != nil {
+		return fmt.Errorf("concluir estorno %s: %w", refundID, err)
+	}
+	return nil
+}
+
 func (r *Refunds) IsRecorded(ctx context.Context, paymentID, reference string) (bool, error) {
 	out, err := r.db.GetItem(ctx, &dynamodb.GetItemInput{
 		TableName: &r.table, Key: itemKey(paymentPK(paymentID), confirmationPrefix+reference), ConsistentRead: aws.Bool(true),
@@ -273,8 +289,14 @@ func (r *Refunds) finish(refundID string, c refund.Confirmation) types.TransactW
 	}}
 }
 
-func (r *Refunds) MarkSent(ctx context.Context, lease work.Lease, at time.Time) error {
-	return r.updateOwned(ctx, lease, "SET SentAt = :sent", map[string]types.AttributeValue{":sent": str(formatTime(at))})
+func (r *Refunds) MarkSent(ctx context.Context, lease work.Lease, rf refund.Refund) error {
+	known := make([]types.AttributeValue, 0, len(rf.KnownNotices))
+	for _, reference := range rf.KnownNotices {
+		known = append(known, str(reference))
+	}
+	return r.updateOwned(ctx, lease, "SET SentAt = :sent, KnownNotices = :known", map[string]types.AttributeValue{
+		":sent": str(formatTime(rf.SentAt)), ":known": &types.AttributeValueMemberL{Value: known},
+	})
 }
 
 func (r *Refunds) Postpone(ctx context.Context, lease work.Lease, rf refund.Refund) error {
@@ -317,7 +339,7 @@ func decodeRefund(raw map[string]types.AttributeValue) (refund.Refund, error) {
 		return refund.Refund{}, fmt.Errorf("decodificar estorno: %w", err)
 	}
 	rf := refund.Refund{ID: item.ID, PaymentID: item.PaymentID, Amount: item.Amount, Status: refund.Status(item.Status),
-		Gateway: item.Gateway, ChargeReference: item.ChargeReference, ProviderReference: item.ProviderReference}
+		Gateway: item.Gateway, ChargeReference: item.ChargeReference, ProviderReference: item.ProviderReference, KnownNotices: item.KnownNotices}
 	var errs []error
 	for _, field := range []struct {
 		value string

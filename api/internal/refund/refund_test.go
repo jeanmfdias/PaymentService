@@ -1,15 +1,21 @@
 package refund_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"desafio/api/internal/idempotency"
 	"desafio/api/internal/infra"
@@ -60,8 +66,32 @@ func always(o refund.Outcome) func(int, refund.Request) refund.Result {
 	return func(int, refund.Request) refund.Result { return refund.Result{Outcome: o} }
 }
 
+// logs guarda o que foi registrado, para conferir os alertas.
+type logs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logs) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+// alerted diz se há um log de erro com text sobre o estorno id.
+func (l *logs) alerted(text, id string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(strings.Split(l.buf.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, `"level":"ERROR"`) && strings.Contains(line, text) && strings.Contains(line, id)
+	})
+}
+
 type world struct {
 	t        *testing.T
+	db       *dynamodb.Client
+	table    string
+	logs     *logs
 	ctx      context.Context
 	payments *payment.Service
 	charges  *repository.Payments
@@ -83,9 +113,10 @@ func newWorld(t *testing.T, b *bank) *world {
 	repo := repository.NewRefunds(db, table)
 	charges := repository.NewPayments(db, table)
 	payments := payment.NewService(charges, nopPublisher{}, quiet)
-	ledger := refund.NewLedger(repo, quiet)
+	captured := &logs{}
+	ledger := refund.NewLedger(repo, slog.New(slog.NewJSONHandler(captured, nil)))
 	ledger.SetWait(0)
-	return &world{t: t, ctx: ctx, charges: charges, payments: payments, repo: repo, bank: b,
+	return &world{t: t, db: db, table: table, logs: captured, ctx: ctx, charges: charges, payments: payments, repo: repo, bank: b,
 		refunds: refund.NewService(repo, payments, nopPublisher{}, quiet), ledger: ledger}
 }
 
@@ -127,7 +158,7 @@ func (w *world) process(id string, offset time.Duration) {
 }
 
 func (w *world) processor(repo refund.ProcessRepository, offset time.Duration) *refund.Processor {
-	p := refund.NewProcessor(repo, w.ledger, []refund.Gateway{w.bank}, quiet)
+	p := refund.NewProcessor(repo, w.ledger, []refund.Gateway{w.bank}, slog.New(slog.NewJSONHandler(w.logs, nil)))
 	p.SetClock(func() time.Time { return time.Now().Add(offset) })
 	return p
 }
@@ -372,6 +403,9 @@ func TestLostResponseIsNeverResentToOtherGateway(t *testing.T) {
 	}
 	w.expect(r.ID, refund.StatusProcessing)
 	w.refused(id, "b", 701, refund.ErrInsufficientBalance) // o valor segue reservado
+	if !w.logs.alerted("estorno sem confirmação", r.ID) {
+		t.Error("sem alerta de estorno parado")
+	}
 
 	w.notice(id, "re_1", 300) // o aviso traz a resposta que faltou
 	w.process(r.ID, time.Hour)
@@ -604,9 +638,9 @@ type slowMark struct {
 	meanwhile func()
 }
 
-func (r slowMark) MarkSent(ctx context.Context, l work.Lease, at time.Time) error {
+func (r slowMark) MarkSent(ctx context.Context, l work.Lease, sent refund.Refund) error {
 	r.meanwhile()
-	return r.Refunds.MarkSent(ctx, l, at)
+	return r.Refunds.MarkSent(ctx, l, sent)
 }
 
 func TestFrozenWorkerDoesNotSendRefundAgain(t *testing.T) {
@@ -668,6 +702,152 @@ func TestEqualRefundNotProcessedIsNotSucceeded(t *testing.T) {
 			w.expectAvailable(id, 1000-tc.refunded-reserved)
 		})
 	}
+}
+
+// Os relógios da API e do worker podem divergir. Quem é anterior ao envio não pode
+// depender da hora que cada um marca.
+func TestLostResponseDoesNotDependOnClocks(t *testing.T) {
+	for name, skew := range map[string]time.Duration{"worker adiantado": 5 * time.Second, "worker atrasado": -5 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, &bank{answer: always(refund.OutcomeUnknown)})
+			id := w.captured("k", 1000)
+			w.notice(id, "re_painel", 300) // antes do envio: nunca pode ser dele
+			r := w.request(id, "a", 300)
+			w.process(r.ID, skew)
+			w.process(r.ID, time.Hour)
+			w.expect(r.ID, refund.StatusProcessing)
+
+			w.notice(id, "re_1", 300) // depois do envio
+			w.process(r.ID, 2*time.Hour)
+			w.expect(r.ID, refund.StatusSucceeded)
+			w.expectPayment(id, payment.StatusPartiallyRefunded, 600)
+			w.expectAvailable(id, 400)
+		})
+	}
+}
+
+// Sem nenhum aviso anterior, a lista gravada é vazia, e a hora também não conta.
+func TestEmptyNoticeListDoesNotDependOnClocks(t *testing.T) {
+	w := newWorld(t, &bank{answer: always(refund.OutcomeUnknown)})
+	id := w.captured("k", 1000)
+	r := w.request(id, "a", 300)
+	w.process(r.ID, 5*time.Second)
+	w.notice(id, "re_1", 300)
+	w.process(r.ID, time.Hour)
+	w.expect(r.ID, refund.StatusSucceeded)
+}
+
+// Um estorno enviado por uma versão que não gravava a lista só pode comparar horas.
+func TestRefundSentWithoutNoticeList(t *testing.T) {
+	w := newWorld(t, &bank{answer: always(refund.OutcomeUnknown)})
+	id := w.captured("k", 1000)
+	w.notice(id, "re_painel", 300)
+	time.Sleep(5 * time.Millisecond)
+	r := w.request(id, "a", 300)
+	w.process(r.ID, 0)
+	if _, err := w.db.UpdateItem(w.ctx, &dynamodb.UpdateItemInput{
+		TableName: &w.table, UpdateExpression: aws.String("REMOVE KnownNotices"),
+		Key: map[string]types.AttributeValue{
+			"PK": &types.AttributeValueMemberS{Value: "PAY#" + id}, "SK": &types.AttributeValueMemberS{Value: "REF#" + r.ID},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.process(r.ID, time.Hour)
+	w.expect(r.ID, refund.StatusProcessing)
+	w.notice(id, "re_1", 300)
+	w.process(r.ID, 2*time.Hour)
+	w.expect(r.ID, refund.StatusSucceeded)
+}
+
+// Estornos iguais, todos feitos e avisados, com as respostas perdidas. Em qualquer
+// ordem de avisos, de ids e de consultas, nenhum pode ficar sem o seu.
+func TestEveryLostRefundFindsANotice(t *testing.T) {
+	for seed := range 20 {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			rnd := rand.New(rand.NewPCG(1, uint64(seed)))
+			w := newWorld(t, &bank{answer: always(refund.OutcomeUnknown)})
+			id := w.captured("k", 2000) // folga para o valor que conta em dobro até concluir
+			var ids, late []string
+			for i := range 4 {
+				r := w.request(id, fmt.Sprint(i), 200)
+				ids = append(ids, r.ID)
+				w.process(r.ID, 0)
+				late = append(late, fmt.Sprintf("re_%c", 'a'+rnd.IntN(26))+fmt.Sprint(i))
+				rnd.Shuffle(len(late), func(a, b int) { late[a], late[b] = late[b], late[a] })
+				for len(late) > 0 && rnd.IntN(3) > 0 {
+					w.notice(id, late[0], 200)
+					late = late[1:]
+				}
+			}
+			for _, reference := range late {
+				w.notice(id, reference, 200)
+			}
+			for hour := 1; hour <= 2; hour++ {
+				rnd.Shuffle(len(ids), func(a, b int) { ids[a], ids[b] = ids[b], ids[a] })
+				for _, r := range ids {
+					w.process(r, time.Duration(hour)*time.Hour)
+				}
+			}
+			for _, r := range ids {
+				w.expect(r, refund.StatusSucceeded)
+			}
+			w.expectPayment(id, payment.StatusPartiallyRefunded, 800)
+			w.expectAvailable(id, 1200)
+		})
+	}
+}
+
+// Um aviso que o outro estorno já conhecia ao ser enviado não pode ser dele: não é
+// preciso esperar que ele termine.
+func TestInFlightRefundDoesNotBlockOlderNotice(t *testing.T) {
+	b := &bank{}
+	w := newWorld(t, b)
+	id := w.captured("k", 1000)
+	lost, inFlight := w.request(id, "a", 300), w.request(id, "b", 300)
+	b.answer = func(call int, _ refund.Request) refund.Result {
+		if call == 2 {
+			w.process(lost.ID, 11*time.Second)
+			w.expect(lost.ID, refund.StatusSucceeded)
+		}
+		return refund.Result{Outcome: refund.OutcomeUnknown}
+	}
+	w.process(lost.ID, 0)
+	w.notice(id, "re_a", 300)
+	w.process(inFlight.ID, 0)
+}
+
+// Um aviso de outro valor não é a resposta que faltou.
+func TestNoticeOfOtherAmountIsNotTheLostResponse(t *testing.T) {
+	w := newWorld(t, &bank{answer: always(refund.OutcomeUnknown)})
+	id := w.captured("k", 1000)
+	r := w.request(id, "a", 300)
+	w.process(r.ID, 0)
+	w.notice(id, "re_painel", 100)
+	w.process(r.ID, time.Hour)
+	w.expect(r.ID, refund.StatusProcessing)
+	w.expectAvailable(id, 600)
+}
+
+// O gateway responde com um estorno que já tinha sido atribuído a outro pedido. A
+// resposta é a prova: este conclui e devolve a reserva, em vez de falhar sem fim.
+func TestResponseWinsOverWrongOwner(t *testing.T) {
+	b := &bank{idempotent: true, answer: func(int, refund.Request) refund.Result {
+		return refund.Result{Outcome: refund.OutcomeSucceeded, Reference: "re_1"}
+	}}
+	w := newWorld(t, b)
+	id := w.captured("k", 1000)
+	right, wrong := w.request(id, "a", 300), w.request(id, "b", 300)
+	if err := w.repo.Confirm(w.ctx, id, wrong.ID, refund.Confirmation{Reference: "re_1", Amount: 300, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	w.process(right.ID, 0)
+	w.expect(right.ID, refund.StatusSucceeded)
+	if !w.logs.alerted("atribuído a dois pedidos", right.ID) {
+		t.Error("sem alerta: um dos dois estornos pode não ter saído")
+	}
+	w.expectPayment(id, payment.StatusPartiallyRefunded, 300)
+	w.expectAvailable(id, 700)
 }
 
 // Um estorno não publicado volta pelo índice, como um pagamento.

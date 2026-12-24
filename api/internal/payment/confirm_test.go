@@ -1,7 +1,10 @@
 package payment_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,7 +113,11 @@ func TestForeignNoticeIsIgnored(t *testing.T) {
 	confirm(ctx, t, svc, valid, true)
 	// Já capturado: outra cobrança da mesma tentativa seria uma cobrança em dobro.
 	valid.Reference = "at_2"
-	confirm(ctx, t, svc, valid, false)
+	var logs bytes.Buffer
+	confirm(ctx, t, payment.NewService(repo, &recorder{}, slog.New(slog.NewJSONHandler(&logs, nil))), valid, false)
+	if !strings.Contains(logs.String(), `"level":"ERROR","msg":"cobrança em dobro`) {
+		t.Errorf("sem alerta de cobrança em dobro: %s", logs.String())
+	}
 }
 
 // O aviso de recusa só antecipa a consulta: quem decide é a cascata.

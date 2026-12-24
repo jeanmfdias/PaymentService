@@ -167,7 +167,7 @@ O Boreal não tem idempotência nem consulta de estornos. Se a resposta e o webh
 O webhook não diz qual pedido nosso ele confirma. Por isso ele só soma no saldo, e nunca conclui um estorno sozinho:
 
 - **Quem conclui é a resposta do gateway**, que traz o id do estorno. No Atlas, se ela se perder, o reenvio com a mesma chave devolve o mesmo id.
-- **No Boreal, com a resposta perdida**, o worker procura um aviso sem dono, do mesmo valor e posterior ao envio. Se outro estorno igual tiver sido enviado há menos de 40 segundos, ele espera, porque o aviso pode ser desse outro. Cada aviso conclui um estorno só.
+- **No Boreal, com a resposta perdida**, o worker procura um aviso sem dono, do mesmo valor e que não existia antes do envio. Para isso, o estorno guarda em `KnownNotices` os avisos sem dono que já havia, em vez de comparar horas: a do aviso vem da API e a do envio, do worker. Se o aviso também puder ser de outro estorno igual, enviado há menos de 40 segundos, ele espera. Entre vários avisos, escolhe o que serve a menos estornos, para nenhum ficar sem o seu. Cada aviso conclui um estorno só.
 - **Aviso antes da resposta:** o webhook espera até 2 segundos por ela. Se a resposta demorar mais, o valor fica comprometido em dobro até o estorno concluir, e um pedido válido pode receber `422` nesse intervalo. Se a resposta se perder, isso pode passar de um minuto. Preferimos isso a mostrar como feito um estorno que não saiu.
 
 O que resta de dúvida: se a resposta do Boreal se perder e alguém fizer no painel um estorno igual, o nosso é concluído com esse aviso. O saldo continua igual ao do gateway.
@@ -182,7 +182,7 @@ Uma única tabela, `payments`, com chave `PK` + `SK` e cobrança por requisiçã
 | --- | --- | --- | --- |
 | Pagamento | `PAY#<id>` | `META` | `ID`, `Status`, `Amount`, `Currency`, `CardToken`, `CustomerRef`, `RefundedAmount`, `RefundCommitted`, `CreatedAt`, `DuePK`, `DueSK`, `LeaseToken`, `LeaseUntil` |
 | Tentativa | `PAY#<id>` | `ATT#<n>`, com 4 dígitos | `ID`, `Gateway`, `Status`, `DeclineCode`, `ProviderReference`, `CreatedAt`, `SentAt`, `Accepted` |
-| Estorno | `PAY#<id>` | `REF#<id do estorno>` | `ID`, `PaymentID`, `Amount`, `Status`, `Gateway`, `ChargeReference`, `ProviderReference`, `CreatedAt`, `SentAt`, `DuePK`, `DueSK`, `LeaseToken`, `LeaseUntil` |
+| Estorno | `PAY#<id>` | `REF#<id do estorno>` | `ID`, `PaymentID`, `Amount`, `Status`, `Gateway`, `ChargeReference`, `ProviderReference`, `CreatedAt`, `SentAt`, `KnownNotices`, `DuePK`, `DueSK`, `LeaseToken`, `LeaseUntil` |
 | Estorno contado | `PAY#<id>` | `PROV#<id no gateway>` | `Reference`, `Amount`, `RefundID` (vazio enquanto não tem dono, ou se feito no painel), `CreatedAt` |
 | Idempotência | `IDEM#<escopo>#<chave>` | `META` | `Scope`, `Key`, `RequestHash`, `ResourceID`, `CreatedAt` |
 
@@ -239,7 +239,7 @@ A posse sozinha não impede a cobrança dupla, porque pode vencer com um worker 
 O estorno mantém uma conta sempre verdadeira, `RefundCommitted` = estornado + pendente, com uma transação por passo:
 
 1. **Pedido:** grava a chave, o estorno e a reserva, só se `RefundCommitted` não passar do valor capturado. Entre pedidos simultâneos, o DynamoDB recusa o que excede.
-2. **Envio:** grava `SentAt` antes de chamar o gateway, só com a posse.
+2. **Envio:** grava `SentAt` e `KnownNotices` antes de chamar o gateway, só com a posse.
 3. **Confirmação:** grava `PROV#<id no gateway>` com `attribute_not_exists`, soma `RefundedAmount` e, se for a resposta do gateway, conclui o estorno. Se o aviso já tinha contado o valor, só conclui e devolve a reserva. É essa condição que faz a resposta e os webhooks repetidos contarem uma vez.
 4. **Recusa:** grava `FAILED` e devolve a reserva, só com a posse.
 
@@ -257,16 +257,16 @@ São em JSON, na saída padrão. Para seguir um pagamento, filtre pelo final do 
 docker compose logs api worker | grep <id sem o prefixo pay_>
 ```
 
-O `cardToken`, o `customerRef`, as chaves e os segredos não são gravados. Dois erros pedem ação de uma pessoa:
+O `cardToken`, o `customerRef`, as chaves e os segredos não são gravados. Três erros pedem ação de uma pessoa:
 
 | Mensagem | O que fazer |
 | --- | --- |
 | `cobrança em dobro` | Estornar no painel a cobrança que não vale para o pagamento |
+| `estorno do gateway atribuído a dois pedidos` | Conferir no painel se os dois estornos iguais do pagamento saíram, e fazer o que faltar |
 | `estorno sem confirmação` | Conferir no painel se o estorno saiu. Se não saiu, fazer por lá |
 
 ## Limitações conhecidas
 
 - **Webhook perdido:** se a API ficar fora até o gateway desistir de avisar, um estorno feito no painel não entra no saldo. O gateway ainda recusa o que passar do valor, e o nosso estorno termina em `FAILED`.
-- **Relógios:** no Boreal, com a resposta perdida, o aviso só vale se a hora dele, dada pela API, não for anterior à do envio, dada pelo worker. Com os relógios desviados, o estorno pode ficar em `PROCESSING` até alguém conferir.
 - **Estorno do Boreal sem resposta e sem webhook:** depende de conferência manual.
 - **Sucesso cortado do Boreal:** se a aprovação chegar pela metade e a consulta negar a cobrança por mais de 2 minutos, o worker reenvia. Isso exige que o Boreal descumpra o contrato. No Atlas há proteção.
