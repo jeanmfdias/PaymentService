@@ -99,6 +99,7 @@ func (s *Service) Create(ctx context.Context, key string, in CreateInput) (Payme
 	if current.ResourceID != p.ID {
 		return s.repo.Get(ctx, current.ResourceID)
 	}
+	s.log.InfoContext(ctx, "pagamento criado", "paymentId", p.ID, "amount", p.Amount, "currency", p.Currency)
 	work.Dispatch(ctx, s.publisher, s.log, work.Due{ID: p.ID, At: p.NextActionAt})
 	return p, nil
 }

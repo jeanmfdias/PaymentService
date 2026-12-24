@@ -1,12 +1,16 @@
 package payment
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"desafio/api/internal/idempotency"
+	"desafio/api/internal/work"
 )
 
 // O limite é de caracteres, e não de bytes: um nome com acento usa mais bytes.
@@ -59,5 +63,61 @@ func TestCreateRejectsInvalidRequest(t *testing.T) {
 				t.Fatalf("erro = %v, esperava %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// firstKey guarda só a primeira chave, como o banco faria.
+type firstKey struct {
+	Repository
+	saved *idempotency.Record
+}
+
+func (r *firstKey) Create(_ context.Context, _ Payment, rec idempotency.Record) (idempotency.Record, error) {
+	if r.saved == nil {
+		r.saved = &rec
+	}
+	return *r.saved, nil
+}
+
+func (r *firstKey) Get(_ context.Context, id string) (Payment, error) { return Payment{ID: id}, nil }
+
+type brokenQueue struct{}
+
+func (brokenQueue) Publish(context.Context, work.Due) error { return errors.New("fila fora do ar") }
+
+// O rastro de um pagamento começa na API, mesmo que a fila falhe em seguida. Uma
+// repetição não cria nada, e por isso não é registrada como criação.
+func TestCreateIsLoggedOnce(t *testing.T) {
+	var logs bytes.Buffer
+	svc := NewService(&firstKey{}, brokenQueue{}, slog.New(slog.NewJSONHandler(&logs, nil)))
+	in := CreateInput{Amount: 1050, Currency: "USD", CardToken: "tok_segredo", CustomerRef: "cli_segredo"}
+	var p Payment
+	for range 2 {
+		var err error
+		if p, err = svc.Create(context.Background(), "chave_segredo", in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created := 0
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var entry struct {
+			Msg, PaymentID, Currency string
+			Amount                   int64
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Msg == "pagamento criado" {
+			created++
+			if entry.PaymentID != p.ID || entry.Amount != 1050 || entry.Currency != "USD" {
+				t.Errorf("log = %s", line)
+			}
+		}
+	}
+	if created != 1 {
+		t.Errorf("%d registros de criação, esperava 1: %s", created, logs.String())
+	}
+	if strings.Contains(logs.String(), "segredo") {
+		t.Errorf("dado sensível no log: %s", logs.String())
 	}
 }

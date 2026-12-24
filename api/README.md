@@ -300,7 +300,7 @@ Só no `due-index`, que é um índice global e não aceita leitura forte. Por is
 
 ## Logs
 
-São em JSON, na saída padrão. Para seguir um pagamento ou uma assinatura, filtre pelo final do id, que também aparece no id do que nasceu dele. O rastro da cobrança começa no worker: a API ainda não registra a criação do pagamento avulso.
+São em JSON, na saída padrão. Para seguir um pagamento ou uma assinatura, filtre pelo final do id, que também aparece no id do que nasceu dele. O rastro começa na API, com `pagamento criado` ou, na assinatura, `assinatura criada`.
 
 ```bash
 docker compose logs api worker | grep <id sem o prefixo pay_>
